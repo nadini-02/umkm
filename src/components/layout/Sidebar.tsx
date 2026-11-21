@@ -28,13 +28,13 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
 
   const navigationGroups = [
     {
-      title: 'Operasional Lapangan (HP)',
+      title: 'Operasional',
       items: [
-        { label: 'Beranda / Ringkasan', href: '/', icon: LayoutDashboard },
-        { label: 'Titip Barang', href: '/titip', icon: PackagePlus },
-        { label: 'Hitung Ulang (Sesuai Laku)', href: '/hitung-ulang', icon: Calculator },
-        { label: 'Tarik & Ganti (Bayar Awal)', href: '/tarik-ganti', icon: RefreshCw },
-        { label: 'Catat Pembayaran', href: '/pembayaran', icon: Wallet },
+        { label: 'Dashboard', href: '/', icon: LayoutDashboard },
+        { label: 'Distribusi', href: '/titip', icon: PackagePlus },
+        { label: 'Rekap Laku', href: '/hitung-ulang', icon: Calculator },
+        { label: 'Tarik & Ganti', href: '/tarik-ganti', icon: RefreshCw },
+        { label: 'Pembayaran', href: '/pembayaran', icon: Wallet },
       ],
     },
     {
@@ -42,15 +42,15 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
       items: [
         { label: 'Katalog & Varian', href: '/katalog', icon: Boxes },
         { label: 'Batch Produksi & Stok', href: '/batch', icon: Layers },
-        { label: 'Mitra Toko Titipan', href: '/mitra', icon: Store },
+        { label: 'Mitra Toko', href: '/mitra', icon: Store },
       ],
     },
     {
       title: 'Keuangan & Audit',
       items: [
-        { label: 'Catat Pengeluaran', href: '/pengeluaran', icon: Receipt },
-        { label: 'Laporan Keuangan & Stok', href: '/laporan', icon: FileBarChart },
-        { label: 'Riwayat Semua Kejadian', href: '/riwayat', icon: History },
+        { label: 'Pengeluaran', href: '/pengeluaran', icon: Receipt },
+        { label: 'Laporan', href: '/laporan', icon: FileBarChart },
+        { label: 'Riwayat', href: '/riwayat', icon: History },
       ],
     },
   ];
@@ -86,16 +86,14 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
                     key={item.href}
                     href={item.href}
                     onClick={onCloseMobile}
-                    className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-                      isActive
-                        ? 'bg-emerald-50 text-emerald-800 font-semibold'
-                        : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
-                    }`}
+                    className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${isActive
+                      ? 'bg-emerald-50 text-emerald-800 font-semibold'
+                      : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                      }`}
                   >
                     <Icon
-                      className={`w-4 h-4 ${
-                        isActive ? 'text-emerald-700' : 'text-gray-400'
-                      }`}
+                      className={`w-4 h-4 ${isActive ? 'text-emerald-700' : 'text-gray-400'
+                        }`}
                     />
                     <span>{item.label}</span>
                   </Link>

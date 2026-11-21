@@ -6,15 +6,25 @@ import {
   getMitraList,
   getSaldoStokList,
   getKejadianList,
+  getVarianList,
 } from '@/lib/services/storageService';
 import { executeHitungUlang } from '@/lib/services/transactionEngine';
-import { Mitra, SaldoStok, Kejadian } from '@/types';
+import { Mitra, SaldoStok, Kejadian, VarianKemasan } from '@/types';
 import { formatRupiah } from '@/lib/utils/currency';
 import { getWibDate, formatDateIndo } from '@/lib/utils/date';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
-import { Calculator, Store, AlertTriangle, CheckCircle2, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  Calculator,
+  Store,
+  AlertTriangle,
+  CheckCircle2,
+  RotateCcw,
+  Trash2,
+  Sparkles,
+  ArrowRight,
+} from 'lucide-react';
 
 function HitungUlangForm() {
   const router = useRouter();
@@ -22,8 +32,9 @@ function HitungUlangForm() {
   const preselectedTokoId = searchParams?.get('tokoId') || '';
 
   const [mitraList, setMitraList] = useState<Mitra[]>([]);
-  const [saldoStokToko, setSaldoStokToko] = useState<SaldoStok[]>([]);
+  const [allSaldoStok, setSaldoStokListState] = useState<SaldoStok[]>([]);
   const [kejadianList, setKejadianList] = useState<Kejadian[]>([]);
+  const [varianList, setVarianList] = useState<VarianKemasan[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Form State
@@ -42,14 +53,16 @@ function HitungUlangForm() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [m, s, k] = await Promise.all([
+      const [m, s, k, v] = await Promise.all([
         getMitraList(),
         getSaldoStokList(),
         getKejadianList(),
+        getVarianList(),
       ]);
       setMitraList(m.filter((item) => item.aktif));
       setSaldoStokListState(s);
       setKejadianList(k);
+      setVarianList(v);
 
       if (preselectedTokoId) {
         setTokoId(preselectedTokoId);
@@ -60,8 +73,6 @@ function HitungUlangForm() {
       setLoading(false);
     }
   };
-
-  const [allSaldoStok, setSaldoStokListState] = useState<SaldoStok[]>([]);
 
   useEffect(() => {
     loadData();
@@ -74,16 +85,22 @@ function HitungUlangForm() {
 
   useEffect(() => {
     if (availableStokAtToko.length > 0) {
-      setBatchId(availableStokAtToko[0].batchId);
+      const firstBatch = availableStokAtToko[0];
+      setBatchId(firstBatch.batchId);
+      // Nilai awal: asumsikan semua masih sisa di rak sampai dihitung
+      setQtyLaku('0');
+      setQtySisa(String(firstBatch.jumlah));
     } else {
       setBatchId('');
+      setQtyLaku('0');
+      setQtySisa('0');
     }
   }, [tokoId, allSaldoStok]);
 
   const selectedStokItem = availableStokAtToko.find((s) => s.batchId === batchId);
   const stokTersediaDiToko = selectedStokItem ? selectedStokItem.jumlah : 0;
 
-  // Temukan harga snapshot saat titip dari kejadian log
+  // Temukan harga snapshot saat titip dari log kejadian, fallback ke harga katalog varian
   const findSnapshotPrice = (bId: string, tId: string): number => {
     const lastTitip = kejadianList.find(
       (k) =>
@@ -93,19 +110,56 @@ function HitungUlangForm() {
     );
     if (lastTitip) {
       const baris = lastTitip.baris.find((b) => b.batchId === bId);
-      if (baris) return baris.hargaSnapshot;
+      if (baris && baris.hargaSnapshot > 0) return baris.hargaSnapshot;
     }
-    return 15000; // fallback jika belum ada log
+    // Fallback cerdas: cari harga katalog varian
+    if (selectedStokItem?.varianId) {
+      const varian = varianList.find((v) => v.id === selectedStokItem.varianId);
+      if (varian && varian.hargaBawaan > 0) return varian.hargaBawaan;
+    }
+    return 15000;
   };
 
   const hargaSnapshot = selectedStokItem
     ? findSnapshotPrice(selectedStokItem.batchId, tokoId)
     : 15000;
 
+  // Handler auto-hitung pintar: saat sisa diubah, laku otomatis terisi pas
+  const handleSisaChange = (val: string) => {
+    setQtySisa(val);
+    const sisa = parseInt(val, 10);
+    if (!isNaN(sisa)) {
+      const laku = Math.max(0, stokTersediaDiToko - sisa);
+      setQtyLaku(String(laku));
+    }
+  };
+
+  // Handler auto-hitung pintar: saat laku diubah, sisa otomatis terisi pas
+  const handleLakuChange = (val: string) => {
+    setQtyLaku(val);
+    const laku = parseInt(val, 10);
+    if (!isNaN(laku)) {
+      const sisa = Math.max(0, stokTersediaDiToko - laku);
+      setQtySisa(String(sisa));
+    }
+  };
+
+  // Presets cepat untuk mempermudah owner di lapangan
+  const handlePresetAllSold = () => {
+    setQtyLaku(String(stokTersediaDiToko));
+    setQtySisa('0');
+  };
+
+  const handlePresetNoneSold = () => {
+    setQtyLaku('0');
+    setQtySisa(String(stokTersediaDiToko));
+  };
+
   const numLaku = parseInt(qtyLaku, 10) || 0;
   const numSisa = parseInt(qtySisa, 10) || 0;
   const totalDiproses = numLaku + numSisa;
   const tagihanTerbentuk = numLaku * hargaSnapshot;
+  const estimasiWaste = numSisa * hargaSnapshot;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,7 +202,7 @@ function HitungUlangForm() {
         qtySisa: numSisa,
         statusSisa,
         tanggalWib,
-        catatan: catatan.trim() || undefined,
+        catatan: catatan.trim() || '',
       });
 
       setSuccessMsg(
@@ -238,7 +292,15 @@ function HitungUlangForm() {
             </div>
             <select
               value={batchId}
-              onChange={(e) => setBatchId(e.target.value)}
+              onChange={(e) => {
+                const bId = e.target.value;
+                setBatchId(bId);
+                const s = availableStokAtToko.find((item) => item.batchId === bId);
+                if (s) {
+                  setQtyLaku('0');
+                  setQtySisa(String(s.jumlah));
+                }
+              }}
               className="w-full px-3.5 py-3 bg-white border border-gray-300 rounded-xl text-sm font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-200"
             >
               {availableStokAtToko.map((s) => (
@@ -253,7 +315,26 @@ function HitungUlangForm() {
 
       {availableStokAtToko.length > 0 && selectedStokItem && (
         <form onSubmit={handleSubmit} className="space-y-5">
-          {/* Input Laku & Sisa */}
+          {/* Quick Preset Buttons */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handlePresetAllSold}
+              className="flex-1 py-2 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-xl text-xs font-semibold border border-emerald-200 transition-colors flex items-center justify-center gap-1.5"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Semua Laku Terjual</span>
+            </button>
+            <button
+              type="button"
+              onClick={handlePresetNoneSold}
+              className="flex-1 py-2 px-3 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl text-xs font-semibold border border-gray-200 transition-colors"
+            >
+              <span>Belum Ada Laku (Semua Sisa)</span>
+            </button>
+          </div>
+
+          {/* Input Laku & Sisa Cerdas */}
           <Card className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <Input
@@ -263,21 +344,21 @@ function HitungUlangForm() {
                 min={0}
                 max={stokTersediaDiToko}
                 value={qtyLaku}
-                onChange={(e) => setQtyLaku(e.target.value)}
+                onChange={(e) => handleLakuChange(e.target.value)}
                 className="text-lg font-bold text-emerald-700"
                 helper="Dihitung sebagai tagihan"
               />
 
               <Input
-                label="Jumlah Sisa (Bks)"
+                label="Sisa Fisik di Rak (Bks)"
                 type="number"
                 required
                 min={0}
                 max={stokTersediaDiToko}
                 value={qtySisa}
-                onChange={(e) => setQtySisa(e.target.value)}
+                onChange={(e) => handleSisaChange(e.target.value)}
                 className="text-lg font-bold text-gray-700"
-                helper="Tidak ditagihkan"
+                helper="Tidak pernah ditagihkan"
               />
             </div>
 
@@ -299,7 +380,7 @@ function HitungUlangForm() {
                   <RotateCcw className="w-4 h-4 text-emerald-700 shrink-0" />
                   <div className="text-left">
                     <p className="text-xs font-bold">Kembali ke Gudang</p>
-                    <p className="text-[10px] text-gray-500">Masuk stok gudang</p>
+                    <p className="text-[10px] text-gray-500">Masuk kembali stok gudang</p>
                   </div>
                 </button>
 
@@ -315,11 +396,25 @@ function HitungUlangForm() {
                   <Trash2 className="w-4 h-4 text-rose-600 shrink-0" />
                   <div className="text-left">
                     <p className="text-xs font-bold">Dibuang / Rusak</p>
-                    <p className="text-[10px] text-gray-500">Dicatat sbg kerugian</p>
+                    <p className="text-[10px] text-gray-500">Masuk kerugian (waste)</p>
                   </div>
                 </button>
               </div>
             </div>
+
+            {/* Waste Warning jika dibuang */}
+            {statusSisa === 'dibuang' && numSisa > 0 && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-900 flex items-start gap-2 animate-in fade-in">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold">Estimasi Kerugian Barang Terbuang:</span>{' '}
+                  <span className="font-extrabold text-rose-700">{formatRupiah(estimasiWaste)}</span>
+                  <p className="text-[11px] text-rose-700 mt-0.5">
+                    Nilai ini akan tampil pada Laporan Kerugian (Waste Tracking), dan sama sekali TIDAK ditagihkan ke toko mitra.
+                  </p>
+                </div>
+              </div>
+            )}
 
             <Input
               label="Tanggal Hitung"
@@ -360,9 +455,10 @@ function HitungUlangForm() {
             type="submit"
             size="lg"
             loading={submitting}
-            className="w-full text-base font-bold py-4 shadow-md"
+            className="w-full text-base font-bold py-4 shadow-md flex items-center justify-center gap-2"
           >
-            Simpan Hasil Hitung Ulang
+            <span>Simpan Hasil Hitung Ulang</span>
+            <ArrowRight className="w-5 h-5" />
           </Button>
         </form>
       )}

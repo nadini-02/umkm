@@ -1,6 +1,6 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth, Auth } from 'firebase/auth';
-import { getFirestore, Firestore } from 'firebase/firestore';
+import { initializeFirestore, getFirestore, Firestore } from 'firebase/firestore';
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'mock-api-key',
@@ -23,11 +23,24 @@ let db: Firestore;
 
 if (!getApps().length) {
   app = initializeApp(firebaseConfig);
+  try {
+    db = initializeFirestore(app, {
+      ignoreUndefinedProperties: true,
+    });
+  } catch {
+    db = getFirestore(app);
+  }
 } else {
   app = getApp();
+  try {
+    db = initializeFirestore(app, {
+      ignoreUndefinedProperties: true,
+    });
+  } catch {
+    db = getFirestore(app);
+  }
 }
 
 auth = getAuth(app);
-db = getFirestore(app);
 
 export { app, auth, db };

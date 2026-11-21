@@ -102,7 +102,7 @@ function PembayaranForm() {
         namaToko: selectedToko.namaToko,
         nominalBayar: numNominal,
         tanggalWib,
-        catatan: catatan.trim() || undefined,
+        catatan: catatan.trim() || '',
       });
 
       setSuccessMsg(

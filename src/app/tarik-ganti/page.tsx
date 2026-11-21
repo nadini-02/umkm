@@ -2,17 +2,38 @@
 
 import React, { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import {
   getMitraList,
   getSaldoStokList,
+  getVarianList,
 } from '@/lib/services/storageService';
 import { executeTarikGanti } from '@/lib/services/transactionEngine';
-import { Mitra, SaldoStok } from '@/types';
-import { getWibDate, formatDateIndo } from '@/lib/utils/date';
+import { Mitra, SaldoStok, VarianKemasan } from '@/types';
+import {
+  getWibDate,
+  formatDateIndo,
+  getDaysUntilExpiry,
+  getExpiryStatus,
+} from '@/lib/utils/date';
+import { formatRupiah } from '@/lib/utils/currency';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
-import { RefreshCw, RotateCcw, Trash2, AlertTriangle, CheckCircle2, ArrowRight } from 'lucide-react';
+import {
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  AlertTriangle,
+  CheckCircle2,
+  ArrowRight,
+  Store,
+  Clock,
+  ShieldAlert,
+  ShieldCheck,
+  PackageCheck,
+  Sparkles,
+} from 'lucide-react';
 
 function TarikGantiForm() {
   const router = useRouter();
@@ -21,6 +42,7 @@ function TarikGantiForm() {
 
   const [mitraList, setMitraList] = useState<Mitra[]>([]);
   const [allSaldoStok, setAllSaldoStok] = useState<SaldoStok[]>([]);
+  const [varianList, setVarianList] = useState<VarianKemasan[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Form State
@@ -41,14 +63,20 @@ function TarikGantiForm() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [m, s] = await Promise.all([getMitraList(), getSaldoStokList()]);
-      setMitraList(m.filter((item) => item.aktif));
+      const [m, s, v] = await Promise.all([
+        getMitraList(),
+        getSaldoStokList(),
+        getVarianList(),
+      ]);
+      const activeMitra = m.filter((item) => item.aktif);
+      setMitraList(activeMitra);
       setAllSaldoStok(s);
+      setVarianList(v);
 
       if (preselectedTokoId) {
         setTokoId(preselectedTokoId);
-      } else if (m.length > 0) {
-        setTokoId(m[0].id);
+      } else if (activeMitra.length > 0) {
+        setTokoId(activeMitra[0].id);
       }
     } finally {
       setLoading(false);
@@ -64,14 +92,27 @@ function TarikGantiForm() {
   // Stok di gudang (untuk barang pengganti)
   const stokDiGudang = allSaldoStok.filter((s) => s.lokasiId === 'gudang' && s.jumlah > 0);
 
+  // Sinkronisasi pilihan batch lama saat toko berubah
   useEffect(() => {
     if (stokDiToko.length > 0) {
-      setBatchLamaId(stokDiToko[0].batchId);
+      // Prioritaskan batch yang sudah kadaluarsa atau segera kadaluarsa
+      const expiredFirst = [...stokDiToko].sort((a, b) => {
+        const diffA = getDaysUntilExpiry(a.tglKadaluarsa);
+        const diffB = getDaysUntilExpiry(b.tglKadaluarsa);
+        return diffA - diffB;
+      });
+      setBatchLamaId(expiredFirst[0].batchId);
+      const defaultQty = Math.min(expiredFirst[0].jumlah, 5);
+      setQtyTarik(String(defaultQty));
+      setQtyGanti(String(defaultQty));
     } else {
       setBatchLamaId('');
+      setQtyTarik('0');
+      setQtyGanti('0');
     }
   }, [tokoId, allSaldoStok]);
 
+  // Sinkronisasi pilihan batch baru saat stok gudang berubah
   useEffect(() => {
     if (stokDiGudang.length > 0) {
       setBatchBaruId(stokDiGudang[0].batchId);
@@ -80,18 +121,47 @@ function TarikGantiForm() {
     }
   }, [allSaldoStok]);
 
+  const selectedToko = mitraList.find((m) => m.id === tokoId);
   const selectedItemLama = stokDiToko.find((s) => s.batchId === batchLamaId);
   const selectedItemBaru = stokDiGudang.find((s) => s.batchId === batchBaruId);
 
   const numTarik = parseInt(qtyTarik, 10) || 0;
   const numGanti = parseInt(qtyGanti, 10) || 0;
 
+  // Analisis kadaluarsa barang lama
+  const expiryDiff = selectedItemLama ? getDaysUntilExpiry(selectedItemLama.tglKadaluarsa) : 0;
+  const expiryStatus = selectedItemLama ? getExpiryStatus(selectedItemLama.tglKadaluarsa) : 'safe';
+
+  // Lookup harga bawaan varian untuk estimasi kerugian waste
+  const matchedVarian = varianList.find((v) => v.id === selectedItemLama?.varianId);
+  const hppPerUnit = matchedVarian?.hargaBawaan || 0;
+  const estimasiWaste = numTarik * hppPerUnit;
+
+  // Cek ketersediaan stok pengganti di gudang
+  const stokGudangTersedia = selectedItemBaru?.jumlah || 0;
+  const sisaGudangSetelahnya = stokGudangTersedia - numGanti;
+  const isStokGudangKurang = numGanti > stokGudangTersedia;
+  const isStokTokoKurang = selectedItemLama ? numTarik > selectedItemLama.jumlah : false;
+
+  // Handle Input Perubahan Jumlah Tarik (Auto 1:1 Sync)
+  const handleQtyTarikChange = (val: string) => {
+    setQtyTarik(val);
+    setQtyGanti(val); // default auto-sync 1:1
+  };
+
+  // Preset: Tarik Semua Stok Batch Ini di Toko
+  const handleTarikSemua = () => {
+    if (!selectedItemLama) return;
+    const maxQty = selectedItemLama.jumlah;
+    setQtyTarik(String(maxQty));
+    setQtyGanti(String(maxQty));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    const selectedToko = mitraList.find((m) => m.id === tokoId);
     if (!selectedToko) {
       setErrorMsg('Pilih toko mitra!');
       return;
@@ -108,7 +178,7 @@ function TarikGantiForm() {
     }
 
     if (numTarik <= 0 || numGanti <= 0) {
-      setErrorMsg('Jumlah tarik dan ganti harus lebih dari 0!');
+      setErrorMsg('Jumlah tarik dan ganti harus lebih besar dari 0!');
       return;
     }
 
@@ -141,16 +211,15 @@ function TarikGantiForm() {
         varianBaruId: selectedItemBaru.varianId,
         qtyGanti: numGanti,
         tanggalWib,
-        catatan: catatan.trim() || undefined,
+        catatan: catatan.trim() || '',
       });
 
       setSuccessMsg(
-        `Berhasil menukar ${numTarik} bks barang lama dengan ${numGanti} bks barang baru di ${selectedToko.namaToko}!`
+        `Berhasil menukar ${numTarik} bks barang lama dengan ${numGanti} bks batch baru di ${selectedToko.namaToko}!`
       );
 
-      setTimeout(() => {
-        router.push('/');
-      }, 1500);
+      // Refresh data stok lokal
+      await loadData();
     } catch (err: unknown) {
       if (err instanceof Error) {
         setErrorMsg(err.message);
@@ -163,11 +232,16 @@ function TarikGantiForm() {
   };
 
   if (loading) {
-    return <div className="text-center py-12 text-gray-400">Memuat formulir tarik ganti...</div>;
+    return (
+      <div className="flex flex-col items-center justify-center py-16 space-y-3">
+        <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin" />
+        <p className="text-sm text-gray-500 font-medium">Memuat data stok toko & gudang...</p>
+      </div>
+    );
   }
 
   return (
-    <div className="max-w-xl mx-auto space-y-6">
+    <div className="max-w-xl mx-auto space-y-6 pb-12">
       {/* Header */}
       <div>
         <div className="flex items-center gap-2 text-emerald-700 font-bold text-xs uppercase tracking-wider mb-1">
@@ -175,39 +249,83 @@ function TarikGantiForm() {
           <span>Penggantian Barang Toko</span>
         </div>
         <h1 className="text-2xl font-bold text-gray-900">Tarik & Ganti Barang</h1>
-        <p className="text-xs text-gray-500">
-          Untuk toko model bayar di awal: tarik snack kadaluarsa dan gantikan dengan batch baru tanpa biaya tambahan.
+        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+          Tarik produk kadaluarsa dari toko dan berikan batch pengganti dari gudang. Transaksi cuma-cuma tanpa membebani saldo tagihan mitra (PRD 5.2).
         </p>
       </div>
 
       {successMsg && (
-        <div className="p-4 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-2xl text-sm flex items-center gap-2.5 shadow-xs">
-          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-          <span className="font-semibold">{successMsg}</span>
+        <div className="p-4 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-2xl text-sm space-y-3 shadow-xs">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-emerald-900">{successMsg}</p>
+              <p className="text-xs text-emerald-700 mt-0.5">
+                Stok toko dan gudang telah disinkronkan secara atomik.
+              </p>
+            </div>
+          </div>
+          <div className="flex gap-2 pt-1 border-t border-emerald-200/60">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => router.push('/')}
+              className="text-xs bg-white text-emerald-800 hover:bg-emerald-100"
+            >
+              Ke Dashboard
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSuccessMsg(null);
+                setCatatan('');
+              }}
+              className="text-xs bg-white text-emerald-800 hover:bg-emerald-100"
+            >
+              Tukar Barang Lain
+            </Button>
+          </div>
         </div>
       )}
 
       {errorMsg && (
         <div className="p-4 bg-red-50 text-red-800 border border-red-200 rounded-2xl text-sm flex items-center gap-2.5">
           <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
-          <span>{errorMsg}</span>
+          <span className="font-medium">{errorMsg}</span>
         </div>
       )}
 
-      {/* Pilih Toko */}
-      <Card className="space-y-4">
-        <div>
-          <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1.5">
+      {/* Pilih Toko Mitra */}
+      <Card className="space-y-3 border-gray-200 shadow-xs">
+        <div className="flex items-center justify-between">
+          <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider">
             Pilih Toko Mitra
           </label>
+          {selectedToko && (
+            <span
+              className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                selectedToko.modelBayarBawaan === 'bayar_di_awal'
+                  ? 'bg-blue-100 text-blue-800'
+                  : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              {selectedToko.modelBayarBawaan === 'bayar_di_awal'
+                ? 'Bayar di Awal'
+                : 'Sesuai Laku (Konsinyasi)'}
+            </span>
+          )}
+        </div>
+        <div className="relative">
+          <Store className="w-5 h-5 text-gray-400 absolute left-3.5 top-3.5" />
           <select
             value={tokoId}
             onChange={(e) => setTokoId(e.target.value)}
-            className="w-full px-3.5 py-3 bg-white border border-gray-300 rounded-xl text-base font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+            className="w-full pl-11 pr-4 py-3 bg-white border border-gray-300 rounded-xl text-base font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             {mitraList.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.namaToko} {m.alamat ? `(${m.alamat})` : ''}
+                {m.namaToko} {m.alamat ? `— ${m.alamat}` : ''}
               </option>
             ))}
           </select>
@@ -215,39 +333,122 @@ function TarikGantiForm() {
       </Card>
 
       {stokDiToko.length === 0 ? (
-        <Card className="text-center py-8 text-xs text-gray-500">
-          Tidak ada stok barang di toko ini yang dapat ditarik.
+        <Card className="text-center py-10 px-4 space-y-3 border-dashed border-2 border-gray-200">
+          <div className="w-12 h-12 rounded-full bg-gray-100 flex items-center justify-center mx-auto text-gray-400">
+            <Store className="w-6 h-6" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-gray-800">Tidak Ada Stok di Toko Ini</h3>
+            <p className="text-xs text-gray-500 max-w-sm mx-auto mt-1">
+              Toko {selectedToko?.namaToko || 'terpilih'} saat ini belum memiliki saldo stok barang yang bisa ditarik.
+            </p>
+          </div>
+          <Link
+            href={`/titip?tokoId=${tokoId}`}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200"
+          >
+            <span>Titipkan Barang Baru</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
         </Card>
       ) : stokDiGudang.length === 0 ? (
-        <Card className="text-center py-8 text-xs text-gray-500">
-          Stok di gudang kosong. Anda belum memiliki barang baru untuk diberikan sebagai pengganti.
+        <Card className="text-center py-10 px-4 space-y-3 border-dashed border-2 border-amber-200 bg-amber-50/30">
+          <div className="w-12 h-12 rounded-full bg-amber-100 flex items-center justify-center mx-auto text-amber-700">
+            <AlertTriangle className="w-6 h-6" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-amber-900">Stok Gudang Kosong</h3>
+            <p className="text-xs text-amber-700 max-w-sm mx-auto mt-1">
+              Tidak ada stok barang baru di gudang untuk diberikan sebagai pengganti. Silakan input batch produksi terlebih dahulu.
+            </p>
+          </div>
+          <Link
+            href="/batch"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-white px-3 py-1.5 rounded-lg border border-emerald-300 shadow-xs"
+          >
+            <span>Input Batch Produksi</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
         </Card>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-5">
-          {/* BARANG LAMA DITARIK */}
-          <Card className="space-y-4 border-rose-200 bg-rose-50/20">
-            <h3 className="text-xs font-bold text-rose-900 uppercase tracking-wider">
-              1. Barang Lama yang Ditarik dari Toko
-            </h3>
+          {/* 1. BARANG LAMA DITARIK DARI TOKO */}
+          <Card className="space-y-4 border-rose-200 bg-gradient-to-b from-rose-50/40 to-white shadow-xs">
+            <div className="flex items-center justify-between border-b border-rose-100 pb-2.5">
+              <div className="flex items-center gap-2">
+                <span className="w-5 h-5 rounded-full bg-rose-600 text-white text-[11px] font-black flex items-center justify-center">
+                  1
+                </span>
+                <h3 className="text-xs font-bold text-rose-950 uppercase tracking-wider">
+                  Barang Lama yang Ditarik
+                </h3>
+              </div>
+              {selectedItemLama && (
+                <button
+                  type="button"
+                  onClick={handleTarikSemua}
+                  className="text-[11px] font-bold text-rose-700 hover:text-rose-800 bg-rose-100/70 hover:bg-rose-100 px-2.5 py-1 rounded-md transition-colors flex items-center gap-1"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Tarik Semua ({selectedItemLama.jumlah} bks)</span>
+                </button>
+              )}
+            </div>
 
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
-                Pilih Batch Lama di Toko
+              <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                Pilih Batch Barang di Toko
               </label>
               <select
                 value={batchLamaId}
                 onChange={(e) => setBatchLamaId(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-white border border-gray-300 rounded-xl text-sm font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-rose-200"
+                className="w-full px-3.5 py-2.5 bg-white border border-gray-300 rounded-xl text-sm font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-rose-400"
               >
-                {stokDiToko.map((s) => (
-                  <option key={s.batchId} value={s.batchId}>
-                    {s.namaItemSnapshot} ({s.batchId}) - Ada: {s.jumlah} bks
-                  </option>
-                ))}
+                {stokDiToko.map((s) => {
+                  const diff = getDaysUntilExpiry(s.tglKadaluarsa);
+                  const isExp = diff < 0;
+                  const isSoon = diff >= 0 && diff <= 14;
+                  return (
+                    <option key={s.batchId} value={s.batchId}>
+                      {isExp ? '⚠️ [KADALUARSA] ' : isSoon ? '⏳ [SEGERA EXP] ' : ''}
+                      {s.namaItemSnapshot} ({s.batchId}) — Exp: {formatDateIndo(s.tglKadaluarsa)} — Ada: {s.jumlah} bks
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            {/* Status Masa Simpan & Detail Batch Lama */}
+            {selectedItemLama && (
+              <div className="p-3 bg-white/80 border border-rose-200 rounded-xl space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-gray-500 font-medium">Status Masa Simpan:</span>
+                  {expiryStatus === 'expired' ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                      <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
+                      <span>Kadaluarsa ({Math.abs(expiryDiff)} hari lalu)</span>
+                    </span>
+                  ) : expiryStatus === 'near_expiry' ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                      <Clock className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Segera Kadaluarsa ({expiryDiff === 0 ? 'Hari ini' : `${expiryDiff} hari lagi`})</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Masih Layak ({expiryDiff} hari lagi)</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between text-xs pt-1 border-t border-gray-100">
+                  <span className="text-gray-500">Stok Tersedia di Toko:</span>
+                  <span className="font-bold text-gray-900">{selectedItemLama.jumlah} bungkus</span>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <Input
                 label="Jumlah Ditarik (Bks)"
                 type="number"
@@ -255,10 +456,8 @@ function TarikGantiForm() {
                 min={1}
                 max={selectedItemLama ? selectedItemLama.jumlah : 1}
                 value={qtyTarik}
-                onChange={(e) => {
-                  setQtyTarik(e.target.value);
-                  setQtyGanti(e.target.value); // default pengganti sama jumlahnya
-                }}
+                onChange={(e) => handleQtyTarikChange(e.target.value)}
+                helper="Otomatis menyinkronkan jumlah pengganti 1:1"
                 className="text-base font-bold text-rose-700"
               />
 
@@ -266,92 +465,166 @@ function TarikGantiForm() {
                 <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
                   Kondisi Barang Lama
                 </label>
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setStatusSisa('dibuang')}
-                    className={`p-2 rounded-xl border text-xs font-bold text-center transition-all ${
+                    className={`p-2.5 rounded-xl border text-xs font-bold text-center flex flex-col items-center justify-center gap-1 transition-all ${
                       statusSisa === 'dibuang'
-                        ? 'border-rose-600 bg-rose-100 text-rose-900'
-                        : 'border-gray-200 bg-white text-gray-600'
+                        ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
+                        : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
                     }`}
                   >
-                    Dibuang
+                    <Trash2 className="w-4 h-4" />
+                    <span>Dibuang / Rusak</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setStatusSisa('kembali_ke_gudang')}
-                    className={`p-2 rounded-xl border text-xs font-bold text-center transition-all ${
+                    className={`p-2.5 rounded-xl border text-xs font-bold text-center flex flex-col items-center justify-center gap-1 transition-all ${
                       statusSisa === 'kembali_ke_gudang'
-                        ? 'border-emerald-600 bg-emerald-100 text-emerald-900'
-                        : 'border-gray-200 bg-white text-gray-600'
+                        ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                        : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
                     }`}
                   >
-                    Gudang
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Ke Gudang</span>
                   </button>
                 </div>
               </div>
             </div>
+
+            {/* Simulasi Kerugian Waste (Jika dibuang) */}
+            {statusSisa === 'dibuang' && numTarik > 0 && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-rose-900 font-bold">
+                  <div className="flex items-center gap-1.5">
+                    <Trash2 className="w-4 h-4 text-rose-600" />
+                    <span>Estimasi Kerugian Waste (Barang Terbuang):</span>
+                  </div>
+                  <span className="text-sm font-black text-rose-700">
+                    {formatRupiah(estimasiWaste)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-rose-700 leading-relaxed">
+                  {numTarik} bks × {formatRupiah(hppPerUnit)} (estimasi HPP/modal). Transaksi ini akan dicatat sebagai beban barang rusak tanpa mengubah tagihan toko.
+                </p>
+              </div>
+            )}
           </Card>
 
-          {/* BARANG BARU PENGGANTI */}
-          <Card className="space-y-4 border-emerald-200 bg-emerald-50/20">
-            <h3 className="text-xs font-bold text-emerald-900 uppercase tracking-wider">
-              2. Barang Baru Pengganti dari Gudang
-            </h3>
+          {/* 2. BARANG BARU PENGGANTI DARI GUDANG */}
+          <Card className="space-y-4 border-emerald-200 bg-gradient-to-b from-emerald-50/40 to-white shadow-xs">
+            <div className="flex items-center justify-between border-b border-emerald-100 pb-2.5">
+              <div className="flex items-center gap-2">
+                <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center">
+                  2
+                </span>
+                <h3 className="text-xs font-bold text-emerald-950 uppercase tracking-wider">
+                  Barang Baru Pengganti dari Gudang
+                </h3>
+              </div>
+              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100/70 px-2.5 py-0.5 rounded-full">
+                Gratis / Cuma-cuma
+              </span>
+            </div>
 
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">
+              <label className="block text-xs font-semibold text-gray-700 mb-1.5">
                 Pilih Batch Baru di Gudang
               </label>
               <select
                 value={batchBaruId}
                 onChange={(e) => setBatchBaruId(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-white border border-gray-300 rounded-xl text-sm font-medium text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+                className="w-full px-3.5 py-2.5 bg-white border border-gray-300 rounded-xl text-sm font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-400"
               >
                 {stokDiGudang.map((s) => (
                   <option key={s.batchId} value={s.batchId}>
-                    {s.namaItemSnapshot} ({s.batchId}) - Tersedia di gudang: {s.jumlah} bks
+                    {s.namaItemSnapshot} ({s.batchId}) — Exp: {formatDateIndo(s.tglKadaluarsa)} — Ada: {s.jumlah} bks
                   </option>
                 ))}
               </select>
             </div>
 
+            <div className="space-y-2">
+              <Input
+                label="Jumlah Pengganti Dikirim (Bks)"
+                type="number"
+                required
+                min={1}
+                max={stokGudangTersedia}
+                value={qtyGanti}
+                onChange={(e) => setQtyGanti(e.target.value)}
+                className="text-base font-bold text-emerald-700"
+              />
+
+              {/* Status Sisa Stok Gudang */}
+              <div className="flex items-center justify-between text-xs px-1">
+                <span className="text-gray-500">Tersedia di Gudang:</span>
+                <span className="font-bold text-gray-900">{stokGudangTersedia} bks</span>
+              </div>
+
+              {isStokGudangKurang ? (
+                <div className="p-2.5 bg-red-100 text-red-800 rounded-xl text-xs font-semibold flex items-center gap-2 border border-red-200">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>
+                    Stok gudang kurang {numGanti - stokGudangTersedia} bks! Maksimal pengganti: {stokGudangTersedia} bks.
+                  </span>
+                </div>
+              ) : (
+                <div className="p-2 bg-emerald-50 text-emerald-800 rounded-xl text-xs flex items-center justify-between border border-emerald-200">
+                  <span className="text-emerald-700">Sisa stok di gudang setelah penukaran:</span>
+                  <span className="font-bold text-emerald-900">{sisaGudangSetelahnya} bks</span>
+                </div>
+              )}
+            </div>
+          </Card>
+
+          {/* TANGGAL & CATATAN */}
+          <Card className="space-y-3.5 border-gray-200 shadow-xs">
             <Input
-              label="Jumlah Pengganti Dikirim (Bks)"
-              type="number"
+              label="Tanggal Penukaran"
+              type="date"
               required
-              min={1}
-              max={selectedItemBaru ? selectedItemBaru.jumlah : 1}
-              value={qtyGanti}
-              onChange={(e) => setQtyGanti(e.target.value)}
-              className="text-base font-bold text-emerald-700"
+              value={tanggalWib}
+              onChange={(e) => setTanggalWib(e.target.value)}
+            />
+
+            <Input
+              label="Catatan (Opsional)"
+              placeholder="Contoh: Penggantian 5 bks Keripik Balado kadaluarsa"
+              value={catatan}
+              onChange={(e) => setCatatan(e.target.value)}
             />
           </Card>
 
-          <Input
-            label="Tanggal Penukaran"
-            type="date"
-            required
-            value={tanggalWib}
-            onChange={(e) => setTanggalWib(e.target.value)}
-          />
-
-          <Input
-            label="Catatan (Opsional)"
-            placeholder="Contoh: Diganti karena expired 2 hari lalu"
-            value={catatan}
-            onChange={(e) => setCatatan(e.target.value)}
-          />
-
-          <div className="p-3 bg-gray-100 rounded-xl text-xs text-gray-600">
-            <span className="font-semibold">Aturan Finansial:</span> Penukaran ini tidak membentuk pendapatan maupun tagihan baru karena barang awal sudah dibayar/dicatat di awal.
+          {/* ATURAN FINANSIAL PRD 5.2 */}
+          <div className="p-3.5 bg-gray-50 border border-gray-200 rounded-2xl space-y-1.5 text-xs text-gray-600">
+            <div className="flex items-center gap-1.5 font-bold text-gray-800">
+              <PackageCheck className="w-4 h-4 text-emerald-600" />
+              <span>Transparansi Finansial Penukaran:</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-center pt-1 font-semibold">
+              <div className="bg-white p-2 rounded-lg border border-gray-100">
+                <span className="block text-[10px] text-gray-400">Tagihan Baru</span>
+                <span className="text-gray-900">Rp 0</span>
+              </div>
+              <div className="bg-white p-2 rounded-lg border border-gray-100">
+                <span className="block text-[10px] text-gray-400">Kas Diterima</span>
+                <span className="text-gray-900">Rp 0</span>
+              </div>
+              <div className="bg-white p-2 rounded-lg border border-gray-100">
+                <span className="block text-[10px] text-gray-400">Piutang Toko</span>
+                <span className="text-emerald-700">Tetap</span>
+              </div>
+            </div>
           </div>
 
           <Button
             type="submit"
             size="lg"
             loading={submitting}
+            disabled={submitting || isStokGudangKurang || isStokTokoKurang || numTarik <= 0 || numGanti <= 0}
             className="w-full text-base font-bold py-4 shadow-md flex items-center justify-center gap-2"
           >
             <span>Simpan Penukaran Barang</span>
@@ -365,7 +638,14 @@ function TarikGantiForm() {
 
 export default function TarikGantiPage() {
   return (
-    <Suspense fallback={<div className="text-center py-12 text-gray-400">Memuat formulir tarik ganti...</div>}>
+    <Suspense
+      fallback={
+        <div className="flex flex-col items-center justify-center py-16 space-y-3">
+          <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin" />
+          <p className="text-sm text-gray-500 font-medium">Memuat formulir tarik ganti...</p>
+        </div>
+      }
+    >
       <TarikGantiForm />
     </Suspense>
   );
