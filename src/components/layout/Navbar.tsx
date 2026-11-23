@@ -15,7 +15,7 @@ export function Navbar() {
         </div>
         <div>
           <h1 className="text-base font-bold text-gray-900 leading-tight">Warisan Mandeh</h1>
-          <p className="text-[11px] text-gray-500 font-medium leading-none">Pencatatan UMKM Snack</p>
+          <p className="text-[11px] text-gray-500 font-medium leading-none">Manajemen Usaha</p>
         </div>
       </div>
 

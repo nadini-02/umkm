@@ -1,6 +1,7 @@
 import { runTransaction, doc } from 'firebase/firestore';
 import { db, isMockFirebase } from '../firebase/config';
 import { getWibKeys } from '../utils/date';
+import { sanitizePayload } from '../utils/firestore';
 import {
   Kejadian,
   SaldoStok,
@@ -108,7 +109,7 @@ export async function executeProduksi(params: {
     const evtRef = doc(db, 'kejadian', eventId);
 
     const saldoDoc = await txn.get(saldoRef);
-    txn.set(batchRef, batch);
+    txn.set(batchRef, sanitizePayload(batch));
 
     if (saldoDoc.exists()) {
       const curJumlah = saldoDoc.data().jumlah || 0;
@@ -117,20 +118,23 @@ export async function executeProduksi(params: {
         updatedAt: Date.now(),
       });
     } else {
-      txn.set(saldoRef, {
-        id: saldoGudangId,
-        batchId: batch.id,
-        lokasiId: 'gudang',
-        varianId: batch.varianId,
-        produkId: batch.produkId,
-        namaItemSnapshot: `${batch.namaProdukSnapshot} (${batch.varianSnapshot})`,
-        tglKadaluarsa: batch.tglKadaluarsa,
-        jumlah: batch.jumlahAwal,
-        updatedAt: Date.now(),
-      });
+      txn.set(
+        saldoRef,
+        sanitizePayload({
+          id: saldoGudangId,
+          batchId: batch.id,
+          lokasiId: 'gudang',
+          varianId: batch.varianId,
+          produkId: batch.produkId,
+          namaItemSnapshot: `${batch.namaProdukSnapshot} (${batch.varianSnapshot})`,
+          tglKadaluarsa: batch.tglKadaluarsa,
+          jumlah: batch.jumlahAwal,
+          updatedAt: Date.now(),
+        })
+      );
     }
 
-    txn.set(evtRef, kejadian);
+    txn.set(evtRef, sanitizePayload(kejadian));
   });
 }
 
@@ -301,17 +305,20 @@ export async function executeTitip(params: TitipParams): Promise<void> {
         updatedAt: Date.now(),
       });
     } else {
-      txn.set(tokoRef, {
-        id: saldoTokoId,
-        batchId,
-        lokasiId: tokoId,
-        varianId,
-        produkId: '',
-        namaItemSnapshot: namaItem,
-        tglKadaluarsa,
-        jumlah: qty,
-        updatedAt: Date.now(),
-      });
+      txn.set(
+        tokoRef,
+        sanitizePayload({
+          id: saldoTokoId,
+          batchId,
+          lokasiId: tokoId,
+          varianId,
+          produkId: '',
+          namaItemSnapshot: namaItem,
+          tglKadaluarsa,
+          jumlah: qty,
+          updatedAt: Date.now(),
+        })
+      );
     }
 
     if (tagihanDoc) {
@@ -327,15 +334,18 @@ export async function executeTitip(params: TitipParams): Promise<void> {
           updatedAt: Date.now(),
         });
       } else {
-        txn.set(tagihanRef, {
-          id: tokoId,
-          tokoId,
-          namaToko,
-          totalNilaiSeharusnya: nilaiSeharusnya,
-          totalUangDiterima: uangDiterima,
-          tagihanTerbuka: nilaiSeharusnya - uangDiterima,
-          updatedAt: Date.now(),
-        });
+        txn.set(
+          tagihanRef,
+          sanitizePayload({
+            id: tokoId,
+            tokoId,
+            namaToko,
+            totalNilaiSeharusnya: nilaiSeharusnya,
+            totalUangDiterima: uangDiterima,
+            tagihanTerbuka: nilaiSeharusnya - uangDiterima,
+            updatedAt: Date.now(),
+          })
+        );
       }
     }
 
@@ -513,17 +523,20 @@ export async function executeHitungUlang(params: HitungUlangParams): Promise<voi
           updatedAt: Date.now(),
         });
       } else {
-        txn.set(gudangRef, {
-          id: saldoGudangId,
-          batchId,
-          lokasiId: 'gudang',
-          varianId,
-          produkId: '',
-          namaItemSnapshot: namaItem,
-          tglKadaluarsa: tokoDoc.data().tglKadaluarsa,
-          jumlah: qtySisa,
-          updatedAt: Date.now(),
-        });
+        txn.set(
+          gudangRef,
+          sanitizePayload({
+            id: saldoGudangId,
+            batchId,
+            lokasiId: 'gudang',
+            varianId,
+            produkId: '',
+            namaItemSnapshot: namaItem,
+            tglKadaluarsa: tokoDoc.data().tglKadaluarsa,
+            jumlah: qtySisa,
+            updatedAt: Date.now(),
+          })
+        );
       }
     }
 
@@ -537,15 +550,18 @@ export async function executeHitungUlang(params: HitungUlangParams): Promise<voi
         updatedAt: Date.now(),
       });
     } else {
-      txn.set(tagihanRef, {
-        id: tokoId,
-        tokoId,
-        namaToko,
-        totalNilaiSeharusnya: nilaiSeharusnya,
-        totalUangDiterima: 0,
-        tagihanTerbuka: nilaiSeharusnya,
-        updatedAt: Date.now(),
-      });
+      txn.set(
+        tagihanRef,
+        sanitizePayload({
+          id: tokoId,
+          tokoId,
+          namaToko,
+          totalNilaiSeharusnya: nilaiSeharusnya,
+          totalUangDiterima: 0,
+          tagihanTerbuka: nilaiSeharusnya,
+          updatedAt: Date.now(),
+        })
+      );
     }
 
     txn.set(evtRef, kejadian);
@@ -751,17 +767,20 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
           updatedAt: Date.now(),
         });
       } else {
-        txn.set(gudangLamaRef, {
-          id: saldoGudangLamaId,
-          batchId: batchLamaId,
-          lokasiId: 'gudang',
-          varianId: '',
-          produkId: '',
-          namaItemSnapshot: namaItemLama,
-          tglKadaluarsa: tokoLamaDoc.data().tglKadaluarsa,
-          jumlah: qtyTarik,
-          updatedAt: Date.now(),
-        });
+        txn.set(
+          gudangLamaRef,
+          sanitizePayload({
+            id: saldoGudangLamaId,
+            batchId: batchLamaId,
+            lokasiId: 'gudang',
+            varianId: '',
+            produkId: '',
+            namaItemSnapshot: namaItemLama,
+            tglKadaluarsa: tokoLamaDoc.data().tglKadaluarsa,
+            jumlah: qtyTarik,
+            updatedAt: Date.now(),
+          })
+        );
       }
     }
 
@@ -776,17 +795,20 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
         updatedAt: Date.now(),
       });
     } else {
-      txn.set(tokoBaruRef, {
-        id: saldoTokoBaruId,
-        batchId: batchBaruId,
-        lokasiId: tokoId,
-        varianId: varianBaruId,
-        produkId: '',
-        namaItemSnapshot: namaItemBaru,
-        tglKadaluarsa: tglKadaluarsaBaru,
-        jumlah: qtyGanti,
-        updatedAt: Date.now(),
-      });
+      txn.set(
+        tokoBaruRef,
+        sanitizePayload({
+          id: saldoTokoBaruId,
+          batchId: batchBaruId,
+          lokasiId: tokoId,
+          varianId: varianBaruId,
+          produkId: '',
+          namaItemSnapshot: namaItemBaru,
+          tglKadaluarsa: tglKadaluarsaBaru,
+          jumlah: qtyGanti,
+          updatedAt: Date.now(),
+        })
+      );
     }
 
     txn.set(evtRef, kejadian);
@@ -867,18 +889,21 @@ export async function executePembayaran(params: PembayaranParams): Promise<void>
         updatedAt: Date.now(),
       });
     } else {
-      txn.set(tagihanRef, {
-        id: tokoId,
-        tokoId,
-        namaToko,
-        totalNilaiSeharusnya: 0,
-        totalUangDiterima: nominalBayar,
-        tagihanTerbuka: -nominalBayar,
-        updatedAt: Date.now(),
-      });
+      txn.set(
+        tagihanRef,
+        sanitizePayload({
+          id: tokoId,
+          tokoId,
+          namaToko,
+          totalNilaiSeharusnya: 0,
+          totalUangDiterima: nominalBayar,
+          tagihanTerbuka: -nominalBayar,
+          updatedAt: Date.now(),
+        })
+      );
     }
 
-    txn.set(evtRef, kejadian);
+    txn.set(evtRef, sanitizePayload(kejadian));
   });
 }
 
@@ -900,13 +925,14 @@ export async function executePengeluaran(params: PengeluaranParams): Promise<voi
   const wib = getWibKeys(tanggalWib);
   const id = `EXP-${Date.now()}`;
   const eventId = `EVT-EXP-${Date.now()}`;
+  const safeCatatan = (catatan || '').trim();
 
   const pengeluaran: Pengeluaran = {
     id,
     nominal,
     kategori,
     tanggalWib: wib.tanggalWib,
-    catatan,
+    catatan: safeCatatan,
     createdAt: Date.now(),
   };
 
@@ -921,7 +947,7 @@ export async function executePengeluaran(params: PengeluaranParams): Promise<voi
     nominalUang: nominal,
     nilaiSeharusnya: 0,
     kategoriPengeluaran: kategori,
-    catatan: catatan || `Pengeluaran: ${kategori}`,
+    catatan: safeCatatan || `Pengeluaran: ${kategori}`,
   };
 
   if (isMockFirebase) {
@@ -938,7 +964,7 @@ export async function executePengeluaran(params: PengeluaranParams): Promise<voi
   await runTransaction(db, async (txn) => {
     const expRef = doc(db, 'pengeluaran', id);
     const evtRef = doc(db, 'kejadian', eventId);
-    txn.set(expRef, pengeluaran);
-    txn.set(evtRef, kejadian);
+    txn.set(expRef, sanitizePayload(pengeluaran));
+    txn.set(evtRef, sanitizePayload(kejadian));
   });
 }

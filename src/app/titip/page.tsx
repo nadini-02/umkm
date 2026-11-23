@@ -160,7 +160,7 @@ function TitipForm() {
         modelBayar,
         bayarLangsung: modelBayar === 'bayar_di_awal' ? numBayarLangsung : 0,
         tanggalWib,
-        catatan: catatan.trim() || undefined,
+        catatan: catatan.trim() || '',
       });
 
       setSuccessMsg(`Berhasil menitipkan ${numQty} bungkus ke ${selectedToko.namaToko}!`);

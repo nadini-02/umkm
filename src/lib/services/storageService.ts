@@ -12,6 +12,7 @@ import {
   runTransaction,
 } from 'firebase/firestore';
 import { db, isMockFirebase } from '../firebase/config';
+import { sanitizePayload } from '../utils/firestore';
 import {
   Produk,
   VarianKemasan,
@@ -65,7 +66,7 @@ export async function saveProduk(produk: Produk): Promise<void> {
     saveToLS(LS_KEYS.produk, list);
     return;
   }
-  await setDoc(doc(db, 'produk', produk.id), produk);
+  await setDoc(doc(db, 'produk', produk.id), sanitizePayload(produk));
 }
 
 export async function getVarianList(produkId?: string): Promise<VarianKemasan[]> {
@@ -91,7 +92,7 @@ export async function saveVarian(varian: VarianKemasan): Promise<void> {
     saveToLS(LS_KEYS.varian, list);
     return;
   }
-  await setDoc(doc(db, 'varian', varian.id), varian);
+  await setDoc(doc(db, 'varian', varian.id), sanitizePayload(varian));
 }
 
 // ---------------- MITRA ----------------
@@ -122,7 +123,7 @@ export async function saveMitra(mitra: Mitra): Promise<void> {
     saveToLS(LS_KEYS.mitra, list);
     return;
   }
-  await setDoc(doc(db, 'mitra', mitra.id), mitra);
+  await setDoc(doc(db, 'mitra', mitra.id), sanitizePayload(mitra));
 }
 
 // ---------------- BATCH ----------------

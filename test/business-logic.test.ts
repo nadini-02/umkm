@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatRupiah, parseRupiah } from '../src/lib/utils/currency';
 import { getDaysUntilExpiry, getExpiryStatus, getWibKeys } from '../src/lib/utils/date';
+import { sanitizePayload } from '../src/lib/utils/firestore';
 import { generateBatchId } from '../src/lib/services/batchGenerator';
 import {
   calculateReportSummary,
@@ -14,6 +15,7 @@ import {
   executeHitungUlang,
   executeTarikGanti,
   executePembayaran,
+  executePengeluaran,
 } from '../src/lib/services/transactionEngine';
 import { Kejadian, SaldoStok } from '../src/types/index';
 
@@ -328,4 +330,176 @@ test('Kriteria Penerimaan 5 & 6: Tolak stok negatif dan sinkronisasi saldo trans
   const tagihanTokoAfter = tagihansAfter.find((t: any) => t.tokoId === 'TOKO-1');
   assert.equal(tagihanTokoAfter.totalUangDiterima, 90000);
   assert.equal(tagihanTokoAfter.tagihanTerbuka, 0); // LUNAS!
+
+  // 5. Eksekusi Tarik & Ganti Barang Kadaluarsa (Tahap 2)
+  // Buat batch baru di gudang untuk barang pengganti
+  await executeProduksi({
+    batch: {
+      id: 'BATCH-TEST-002',
+      produkId: 'PRD-1',
+      varianId: 'VAR-1',
+      namaProdukSnapshot: 'Kue Bawang Renyah',
+      varianSnapshot: 'Plastik (250g)',
+      tglProduksi: '2026-11-20',
+      tglKadaluarsa: '2027-02-01',
+      jumlahAwal: 8,
+      createdAt: Date.now(),
+    },
+  });
+
+  // Uji penolakan jika stok pengganti gudang melebihi ketersediaan (tersedia 8, minta 12)
+  await assert.rejects(
+    async () => {
+      await executeTarikGanti({
+        tokoId: 'TOKO-1',
+        namaToko: 'Toko Berkah',
+        batchLamaId: 'BATCH-TEST-001',
+        namaItemLama: 'Kue Bawang Renyah (Plastik 250g)',
+        qtyTarik: 4,
+        statusSisa: 'dibuang',
+        batchBaruId: 'BATCH-TEST-002',
+        namaItemBaru: 'Kue Bawang Renyah (Plastik 250g)',
+        tglKadaluarsaBaru: '2027-02-01',
+        varianBaruId: 'VAR-1',
+        qtyGanti: 12,
+      });
+    },
+    { message: /Stok pengganti di gudang tidak mencukupi/ }
+  );
+
+  // Uji penolakan jika stok toko tidak mencukupi (di toko ada 6, minta tarik 10)
+  await assert.rejects(
+    async () => {
+      await executeTarikGanti({
+        tokoId: 'TOKO-1',
+        namaToko: 'Toko Berkah',
+        batchLamaId: 'BATCH-TEST-001',
+        namaItemLama: 'Kue Bawang Renyah (Plastik 250g)',
+        qtyTarik: 10,
+        statusSisa: 'dibuang',
+        batchBaruId: 'BATCH-TEST-002',
+        namaItemBaru: 'Kue Bawang Renyah (Plastik 250g)',
+        tglKadaluarsaBaru: '2027-02-01',
+        varianBaruId: 'VAR-1',
+        qtyGanti: 4,
+      });
+    },
+    { message: /Stok lama di toko tidak mencukupi/ }
+  );
+
+  // Eksekusi Tarik 4 bks kadaluarsa (dibuang) & Ganti 4 bks baru dari gudang
+  await executeTarikGanti({
+    tokoId: 'TOKO-1',
+    namaToko: 'Toko Berkah',
+    batchLamaId: 'BATCH-TEST-001',
+    namaItemLama: 'Kue Bawang Renyah (Plastik 250g)',
+    qtyTarik: 4,
+    statusSisa: 'dibuang',
+    batchBaruId: 'BATCH-TEST-002',
+    namaItemBaru: 'Kue Bawang Renyah (Plastik 250g)',
+    tglKadaluarsaBaru: '2027-02-01',
+    varianBaruId: 'VAR-1',
+    qtyGanti: 4,
+  });
+
+  // Verifikasi saldo stok setelah Tarik & Ganti:
+  const stoksTarikGanti: SaldoStok[] = JSON.parse(store.get('wm_saldo_stok') || '[]');
+  const stokTokoLama = stoksTarikGanti.find((s) => s.id === 'BATCH-TEST-001_TOKO-1');
+  const stokGudangLama = stoksTarikGanti.find((s) => s.id === 'BATCH-TEST-001_gudang');
+  const stokGudangBaru = stoksTarikGanti.find((s) => s.id === 'BATCH-TEST-002_gudang');
+  const stokTokoBaru = stoksTarikGanti.find((s) => s.id === 'BATCH-TEST-002_TOKO-1');
+
+  assert.equal(stokTokoLama?.jumlah, 2); // 6 - 4 = 2 sisa di toko
+  assert.equal(stokGudangLama?.jumlah, 4); // Barang dibuang TIDAK kembali ke gudang
+  assert.equal(stokGudangBaru?.jumlah, 4); // 8 - 4 = 4 di gudang
+  assert.equal(stokTokoBaru?.jumlah, 4); // 4 batch baru tiba di toko
+
+  // Verifikasi aturan finansial PRD 5.2: Tidak ada perubahan saldo tagihan toko
+  const tagihanFinal = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
+  const tagihanTokoFinal = tagihanFinal.find((t: any) => t.tokoId === 'TOKO-1');
+  assert.equal(tagihanTokoFinal.tagihanTerbuka, 0); // Tetap lunas, tidak ada tagihan baru
+  assert.equal(tagihanTokoFinal.totalNilaiSeharusnya, 90000); // Nilai seharusnya tidak berubah
+
+  // 6. Eksekusi Pencatatan Pengeluaran Operasional (Tahap 4)
+  // Uji tolak nominal <= 0
+  await assert.rejects(
+    async () => {
+      await executePengeluaran({
+        nominal: 0,
+        kategori: 'Bahan Baku',
+      });
+    },
+    { message: /Nominal pengeluaran harus lebih besar dari 0/ }
+  );
+
+  await assert.rejects(
+    async () => {
+      await executePengeluaran({
+        nominal: -25000,
+        kategori: 'Minyak Goreng & Gas',
+      });
+    },
+    { message: /Nominal pengeluaran harus lebih besar dari 0/ }
+  );
+
+  // Catat pengeluaran bahan baku dan transportasi
+  await executePengeluaran({
+    nominal: 150000,
+    kategori: 'Bahan Baku',
+    tanggalWib: '2026-11-20',
+    catatan: 'Beli tepung terigu 1 karung',
+  });
+
+  await executePengeluaran({
+    nominal: 35000,
+    kategori: 'Transportasi & Bensin',
+    tanggalWib: '2026-11-20',
+    catatan: 'Bensin motor distribusi snack',
+  });
+
+  // Uji pengeluaran dengan catatan undefined (opsional dikosongkan) - tidak boleh error undefined!
+  await executePengeluaran({
+    nominal: 50000,
+    kategori: 'Minyak Goreng & Gas',
+    tanggalWib: '2026-11-20',
+    catatan: undefined,
+  });
+
+  // Verifikasi dokumen pengeluaran tersimpan di storage dengan fallback aman
+  const pengeluarans = JSON.parse(store.get('wm_pengeluaran') || '[]');
+  assert.equal(pengeluarans.length, 3);
+  assert.equal(pengeluarans[0].nominal, 150000);
+  assert.equal(pengeluarans[0].kategori, 'Bahan Baku');
+  assert.equal(pengeluarans[1].nominal, 35000);
+  assert.equal(pengeluarans[1].kategori, 'Transportasi & Bensin');
+  assert.equal(pengeluarans[2].nominal, 50000);
+  assert.equal(pengeluarans[2].catatan, ''); // fallback aman, bukan undefined!
+
+  // Verifikasi kejadian jenis pengeluaran terbentuk secara immutable
+  const kejadians: Kejadian[] = JSON.parse(store.get('wm_kejadian') || '[]');
+  const expEvents = kejadians.filter((k) => k.jenis === 'pengeluaran');
+  assert.equal(expEvents.length, 3);
+  assert.equal(expEvents[0].nominalUang, 150000);
+  assert.equal(expEvents[0].kategoriPengeluaran, 'Bahan Baku');
+  assert.equal(expEvents[0].nilaiSeharusnya, 0); // Pengeluaran tidak membentuk piutang
+  assert.equal(expEvents[2].catatan, 'Pengeluaran: Minyak Goreng & Gas'); // Fallback deskriptif
+
+  // Verifikasi pengeluaran mengurangi arus kas bersih di reportService
+  const report = calculateReportSummary(kejadians, {
+    periodType: 'daily',
+    dateValue: '2026-11-20',
+  });
+
+  assert.equal(report.totalPengeluaran, 235000); // 150.000 + 35.000 + 50.000
+  assert.equal(report.totalPemasukanKas, 90000); // 40.000 bayar awal + 50.000 pelunasan
+  assert.equal(report.arusKasBersih, -145000); // 90.000 - 235.000 = -145.000
+  assert.equal(report.pengeluaranPerKategori.length, 3);
+
+  // Uji helper sanitizePayload
+  const rawObj = { a: 1, b: undefined, c: 'aman', d: { x: undefined, y: 10 } };
+  const clean = sanitizePayload(rawObj);
+  assert.equal('b' in clean, false);
+  assert.equal('x' in clean.d, false);
+  assert.equal(clean.a, 1);
+  assert.equal(clean.d.y, 10);
 });

@@ -98,7 +98,7 @@ export default function BatchPage() {
 
       await executeProduksi({
         batch: newBatch,
-        catatan: catatan.trim() || undefined,
+        catatan: catatan.trim() || '',
       });
 
       setIsModalOpen(false);
