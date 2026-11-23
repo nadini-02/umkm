@@ -870,12 +870,14 @@ export interface PembayaranParams {
   tokoId: string;
   namaToko: string;
   nominalBayar: number;
+  nominal?: number; // Fallback alias
   tanggalWib?: string;
   catatan?: string;
 }
 
 export async function executePembayaran(params: PembayaranParams): Promise<void> {
-  const { tokoId, namaToko, nominalBayar, tanggalWib, catatan } = params;
+  const { tokoId, namaToko, tanggalWib, catatan } = params;
+  const nominalBayar = params.nominalBayar ?? params.nominal ?? 0;
 
   if (nominalBayar <= 0) {
     throw new Error('Nominal pembayaran harus lebih besar dari 0!');

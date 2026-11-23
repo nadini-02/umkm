@@ -1,9 +1,47 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // Helper autentikasi akun tunggal owner Warisan Mandeh
+    function isOwner() {
+      return request.auth != null && request.auth.token.email == "admin123@gmail.com";
+    }
+
+    // 1. Master Data & Pengeluaran
+    match /produk/{id} {
+      allow read, write: if isOwner();
+    }
+    match /varian/{id} {
+      allow read, write: if isOwner();
+    }
+    match /batch/{id} {
+      allow read, write: if isOwner();
+    }
+    match /mitra/{id} {
+      allow read, write: if isOwner();
+    }
+    match /pengeluaran/{id} {
+      allow read, write: if isOwner();
+    }
+
+    // 2. Saldo Ringkas (Stok & Tagihan)
+    match /saldo_stok/{id} {
+      allow read, write: if isOwner();
+    }
+    match /saldo_tagihan/{id} {
+      allow read, write: if isOwner();
+    }
+
+    // 3. Catatan Kejadian (Audit Trail Immutable - Append-Only)
+    // Sesuai PRD 5.7: Tidak ada penghapusan kejadian. Log kejadian bersifat permanen.
+    match /kejadian/{id} {
+      allow read, create: if isOwner();
+      allow update, delete: if false;
+    }
+
+    // Fallback: Tolak semua koleksi lain yang tidak terdaftar
     match /{document=**} {
-      allow read, write: if request.auth != null &&
-        request.auth.token.email == "admin123@gmail.com";
+      allow read, write: if false;
     }
   }
 }

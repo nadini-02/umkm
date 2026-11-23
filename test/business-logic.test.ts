@@ -9,6 +9,7 @@ import {
   filterKejadianByPeriod,
   detectExpiryAlerts,
 } from '../src/lib/services/reportService';
+import { verifyDataIntegrity } from '../src/lib/services/reconciliationService';
 import {
   executeProduksi,
   executeTitip,
@@ -17,7 +18,7 @@ import {
   executePembayaran,
   executePengeluaran,
 } from '../src/lib/services/transactionEngine';
-import { Kejadian, SaldoStok, Mitra } from '../src/types/index';
+import { Kejadian, SaldoStok, SaldoTagihan, Mitra } from '../src/types/index';
 
 test('Format Rupiah & Currency Parser', () => {
   assert.equal(formatRupiah(15000), 'Rp 15.000');
@@ -854,4 +855,156 @@ test('Multi-Batch Titip Barang Atomik: Pengurangan Stok Gudang & Penambahan Stok
   assert.equal(evtTitip.baris[1].subtotal, 180000);
   assert.equal(evtTitip.nilaiSeharusnya, 355000);
   assert.equal(evtTitip.nominalUang, 100000);
+});
+
+test('PRD Kriteria 6: Audit Trail & Integritas Data (Rekonsiliasi Saldo vs Catatan Kejadian)', async () => {
+  const store = new Map<string, string>();
+  (globalThis as any).window = globalThis;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) || null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+    clear: () => store.clear(),
+  };
+
+  // 1. Produksi Batch A & B
+  await executeProduksi({
+    batch: {
+      id: 'BATCH-AUDIT-A',
+      produkId: 'P-1',
+      varianId: 'V-1',
+      namaProdukSnapshot: 'Kacang Tojin',
+      varianSnapshot: 'Toples 1000g',
+      tglProduksi: '2026-11-23',
+      tglKadaluarsa: '2027-01-01',
+      jumlahAwal: 50,
+      createdAt: Date.now(),
+    },
+  });
+
+  await executeProduksi({
+    batch: {
+      id: 'BATCH-AUDIT-B',
+      produkId: 'P-2',
+      varianId: 'V-2',
+      namaProdukSnapshot: 'Kue Bawang',
+      varianSnapshot: 'Plastik 250g',
+      tglProduksi: '2026-11-23',
+      tglKadaluarsa: '2027-02-01',
+      jumlahAwal: 40,
+      createdAt: Date.now(),
+    },
+  });
+
+  // 2. Titip ke Toko 1 (Bayar di Awal): 20 bks @ 35.000 = 700.000, bayar di muka 200.000 (sisa piutang 500.000)
+  await executeTitip({
+    tokoId: 'TOKO-AUDIT-1',
+    namaToko: 'Toko Berkah',
+    batchId: 'BATCH-AUDIT-A',
+    varianId: 'V-1',
+    namaItem: 'Kacang Tojin (Toples 1000g)',
+    tglKadaluarsa: '2027-01-01',
+    qty: 20,
+    hargaSnapshot: 35000,
+    modelBayar: 'bayar_di_awal',
+    bayarLangsung: 200000,
+  });
+
+  // 3. Titip ke Toko 2 (Sesuai Laku): 25 bks @ 15.000 (belum ada hak tagih)
+  await executeTitip({
+    tokoId: 'TOKO-AUDIT-2',
+    namaToko: 'Warung Mandiri',
+    batchId: 'BATCH-AUDIT-B',
+    varianId: 'V-2',
+    namaItem: 'Kue Bawang (Plastik 250g)',
+    tglKadaluarsa: '2027-02-01',
+    qty: 25,
+    hargaSnapshot: 15000,
+    modelBayar: 'sesuai_laku',
+  });
+
+  // 4. Hitung Ulang Toko 2 (Sesuai Laku): 15 laku, 10 sisa kembali ke gudang
+  // Hak tagih terbentuk: 15 * 15.000 = 225.000
+  await executeHitungUlang({
+    tokoId: 'TOKO-AUDIT-2',
+    namaToko: 'Warung Mandiri',
+    batchId: 'BATCH-AUDIT-B',
+    namaItem: 'Kue Bawang (Plastik 250g)',
+    varianId: 'V-2',
+    qtyLaku: 15,
+    qtySisa: 10,
+    statusSisa: 'kembali_ke_gudang',
+    hargaSnapshot: 15000,
+  });
+
+  // 4b. Pembayaran kasir dari Toko 2: setor 150.000 -> sisa piutang 75.000
+  await executePembayaran({
+    tokoId: 'TOKO-AUDIT-2',
+    namaToko: 'Warung Mandiri',
+    nominalBayar: 150000,
+  });
+
+  // 5. Tarik & Ganti di Toko 1 (Bayar di Awal): Tarik 5 bks Batch A lama (dibuang/waste), ganti 5 bks Batch B baru dari gudang
+  await executeTarikGanti({
+    tokoId: 'TOKO-AUDIT-1',
+    namaToko: 'Toko Berkah',
+    batchLamaId: 'BATCH-AUDIT-A',
+    namaItemLama: 'Kacang Tojin (Toples 1000g)',
+    qtyTarik: 5,
+    statusSisa: 'dibuang',
+    batchBaruId: 'BATCH-AUDIT-B',
+    namaItemBaru: 'Kue Bawang (Plastik 250g)',
+    tglKadaluarsaBaru: '2027-02-01',
+    varianBaruId: 'V-2',
+    qtyGanti: 5,
+  });
+
+  // 6. Pembayaran Toko 1: Setor 300.000 dari sisa piutang 500.000 -> sisa piutang menjadi 200.000
+  await executePembayaran({
+    tokoId: 'TOKO-AUDIT-1',
+    namaToko: 'Toko Berkah',
+    nominalBayar: 300000,
+  });
+
+  // 7. Pengeluaran operasional UMKM (tidak boleh mencemari piutang toko atau stok snack)
+  await executePengeluaran({
+    nominal: 75000,
+    kategori: 'Bensin & Transportasi',
+  });
+
+  // 8. Ambil seluruh data dari persistence store
+  const kejadianList: Kejadian[] = JSON.parse(store.get('wm_kejadian') || '[]');
+  const saldoStokList: SaldoStok[] = JSON.parse(store.get('wm_saldo_stok') || '[]');
+  const saldoTagihanList: SaldoTagihan[] = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
+
+  // 9. Lakukan audit integritas data Kriteria 6
+  const report = verifyDataIntegrity(kejadianList, saldoStokList, saldoTagihanList);
+  if (report.discrepancies.length > 0) {
+    console.error('AUDIT DISCREPANCIES:', JSON.stringify(report.discrepancies, null, 2));
+  }
+
+  assert.equal(report.isSynchronized, true);
+  assert.equal(report.discrepancies.length, 0);
+  assert.ok(report.totalKejadianCount >= 6);
+
+  // 10. Pengujian Deteksi Anomali:
+  // Kasus A: Simulasi manipulasi saldo piutang secara ilegal (+ Rp 50.000)
+  const corruptedTagihan = saldoTagihanList.map((t) =>
+    t.tokoId === 'TOKO-AUDIT-1' ? { ...t, tagihanTerbuka: t.tagihanTerbuka + 50000 } : t
+  );
+  const reportCorruptTagihan = verifyDataIntegrity(kejadianList, saldoStokList, corruptedTagihan);
+  assert.equal(reportCorruptTagihan.isSynchronized, false);
+  assert.equal(reportCorruptTagihan.discrepancies.length, 1);
+  assert.equal(reportCorruptTagihan.discrepancies[0].type, 'tagihan');
+  assert.equal(reportCorruptTagihan.discrepancies[0].diff, 50000);
+
+  // Kasus B: Simulasi manipulasi saldo stok secara ilegal (-5 bks di gudang)
+  const corruptedStok = saldoStokList.map((s) =>
+    s.id === 'BATCH-AUDIT-A_gudang' ? { ...s, jumlah: s.jumlah - 5 } : s
+  );
+  const reportCorruptStok = verifyDataIntegrity(kejadianList, corruptedStok, saldoTagihanList);
+  assert.equal(reportCorruptStok.isSynchronized, false);
+  assert.equal(reportCorruptStok.discrepancies.length, 1);
+  assert.equal(reportCorruptStok.discrepancies[0].type, 'stok');
+  assert.equal(reportCorruptStok.discrepancies[0].diff, -5);
 });
