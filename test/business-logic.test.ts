@@ -855,3 +855,136 @@ test('Multi-Batch Titip Barang Atomik: Pengurangan Stok Gudang & Penambahan Stok
   assert.equal(evtTitip.nilaiSeharusnya, 355000);
   assert.equal(evtTitip.nominalUang, 100000);
 });
+
+test('Tahap 6: Dashboard Beranda & Audit Trail Riwayat Kejadian (Dev B)', () => {
+  // Mock data transaksi
+  const sampleKejadianList: Kejadian[] = [
+    {
+      id: 'EVT-TITIP-001',
+      jenis: 'titip',
+      tanggalWib: '2026-11-23',
+      bulanWib: '2026-11',
+      tahunWib: '2026',
+      timestamp: 1763884800000,
+      tokoId: 'TOKO-1',
+      namaTokoSnapshot: 'Toko Segar Jaya',
+      modelBayar: 'bayar_di_awal',
+      baris: [
+        {
+          batchId: 'BATCH-20261123-001',
+          varianId: 'VAR-1',
+          namaItem: 'Kacang Tojin Gurih (Toples 1000g)',
+          qty: 10,
+          hargaSnapshot: 35000,
+          subtotal: 350000,
+        },
+      ],
+      nominalUang: 150000,
+      nilaiSeharusnya: 350000,
+      catatan: 'Penitipan perdana toples',
+    },
+    {
+      id: 'EVT-BAYAR-001',
+      jenis: 'pembayaran',
+      tanggalWib: '2026-11-23',
+      bulanWib: '2026-11',
+      tahunWib: '2026',
+      timestamp: 1763888400000,
+      tokoId: 'TOKO-1',
+      namaTokoSnapshot: 'Toko Segar Jaya',
+      nominalUang: 200000,
+      nilaiSeharusnya: 0,
+      catatan: 'Pelunasan sisa tagihan via transfer',
+    },
+    {
+      id: 'EVT-EXP-001',
+      jenis: 'pengeluaran',
+      tanggalWib: '2026-11-23',
+      bulanWib: '2026-11',
+      tahunWib: '2026',
+      timestamp: 1763892000000,
+      nominalUang: 85000,
+      nilaiSeharusnya: 0,
+      catatan: 'Beli minyak goreng & bensin operasional',
+    },
+    {
+      id: 'EVT-HITUNG-001',
+      jenis: 'hitung_ulang',
+      tanggalWib: '2026-11-22',
+      bulanWib: '2026-11',
+      tahunWib: '2026',
+      timestamp: 1763798400000,
+      tokoId: 'TOKO-2',
+      namaTokoSnapshot: 'Warung Barokah',
+      modelBayar: 'sesuai_laku',
+      baris: [
+        {
+          batchId: 'BATCH-20261120-001',
+          varianId: 'VAR-2',
+          namaItem: 'Kue Bawang Renyah (Pouch 250g)',
+          qty: 15,
+          hargaSnapshot: 15000,
+          subtotal: 225000,
+          statusSisa: 'dibuang',
+          qtySisa: 5,
+        },
+      ],
+      nominalUang: 0,
+      nilaiSeharusnya: 225000,
+      catatan: 'Rekap mingguan rak kasir',
+    },
+  ];
+
+  // 1. Uji Filter Riwayat Berdasarkan Jenis
+  const filterTitip = sampleKejadianList.filter((k) => k.jenis === 'titip');
+  assert.equal(filterTitip.length, 1);
+  assert.equal(filterTitip[0].id, 'EVT-TITIP-001');
+
+  const filterBayar = sampleKejadianList.filter((k) => k.jenis === 'pembayaran');
+  assert.equal(filterBayar.length, 1);
+  assert.equal(filterBayar[0].nominalUang, 200000);
+
+  // 2. Uji Filter Riwayat Berdasarkan Toko
+  const filterToko1 = sampleKejadianList.filter((k) => k.tokoId === 'TOKO-1');
+  assert.equal(filterToko1.length, 2);
+
+  // 3. Uji Filter Riwayat Berdasarkan Tanggal (WIB)
+  const filterTgl23 = sampleKejadianList.filter((k) => k.tanggalWib === '2026-11-23');
+  assert.equal(filterTgl23.length, 3);
+
+  // 4. Uji Pencarian Teks (Search Query)
+  const searchQuery = 'minyak';
+  const matchSearch = sampleKejadianList.filter(
+    (k) =>
+      k.id.toLowerCase().includes(searchQuery) ||
+      (k.namaTokoSnapshot || '').toLowerCase().includes(searchQuery) ||
+      (k.catatan || '').toLowerCase().includes(searchQuery) ||
+      k.baris?.some((b) => b.namaItem.toLowerCase().includes(searchQuery))
+  );
+  assert.equal(matchSearch.length, 1);
+  assert.equal(matchSearch[0].id, 'EVT-EXP-001');
+
+  // 5. Uji Kalkulasi KPI Riwayat Terfilter
+  const totalKasMasuk = sampleKejadianList
+    .filter((k) => k.jenis === 'pembayaran' || (k.jenis === 'titip' && k.nominalUang > 0))
+    .reduce((acc, curr) => acc + curr.nominalUang, 0);
+  assert.equal(totalKasMasuk, 350000); // 150.000 + 200.000
+
+  const totalPengeluaran = sampleKejadianList
+    .filter((k) => k.jenis === 'pengeluaran')
+    .reduce((acc, curr) => acc + curr.nominalUang, 0);
+  assert.equal(totalPengeluaran, 85000);
+
+  const totalHakTagih = sampleKejadianList.reduce((acc, curr) => acc + curr.nilaiSeharusnya, 0);
+  assert.equal(totalHakTagih, 575000); // 350.000 + 225.000
+
+  let wasteQty = 0;
+  sampleKejadianList.forEach((k) => {
+    k.baris?.forEach((b) => {
+      if (b.statusSisa === 'dibuang') {
+        wasteQty += b.qtySisa || b.qty || 0;
+      }
+    });
+  });
+  assert.equal(wasteQty, 5); // 5 bks dibuang
+});
