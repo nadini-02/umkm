@@ -271,26 +271,30 @@ export async function executeTitip(params: TitipParams): Promise<void> {
   }
 
   // Live Firestore Transaction
-  await runTransaction(db, async (txn) => {
+    await runTransaction(db, async (txn) => {
     const gudangRef = doc(db, 'saldo_stok', saldoGudangId);
     const tokoRef = doc(db, 'saldo_stok', saldoTokoId);
     const tagihanRef = doc(db, 'saldo_tagihan', tokoId);
     const evtRef = doc(db, 'kejadian', eventId);
 
+    // 1. BACA semua dulu
     const gudangDoc = await txn.get(gudangRef);
+    const tokoDoc = await txn.get(tokoRef);
+    const tagihanDoc =
+      modelBayar === 'bayar_di_awal' ? await txn.get(tagihanRef) : null;
+
+    // 2. Validasi stok gudang
     if (!gudangDoc.exists() || (gudangDoc.data().jumlah || 0) < qty) {
       const sedia = gudangDoc.exists() ? gudangDoc.data().jumlah : 0;
       throw new Error(`Stok gudang tidak mencukupi! Tersedia: ${sedia}, Diminta: ${qty}`);
     }
 
-    // Kurangi gudang
+    // 3. TULIS
     txn.update(gudangRef, {
       jumlah: gudangDoc.data().jumlah - qty,
       updatedAt: Date.now(),
     });
 
-    // Tambah toko
-    const tokoDoc = await txn.get(tokoRef);
     if (tokoDoc.exists()) {
       txn.update(tokoRef, {
         jumlah: tokoDoc.data().jumlah + qty,
@@ -310,9 +314,7 @@ export async function executeTitip(params: TitipParams): Promise<void> {
       });
     }
 
-    // Tagihan
-    if (modelBayar === 'bayar_di_awal') {
-      const tagihanDoc = await txn.get(tagihanRef);
+    if (tagihanDoc) {
       if (tagihanDoc.exists()) {
         const curSeharusnya = tagihanDoc.data().totalNilaiSeharusnya || 0;
         const curDiterima = tagihanDoc.data().totalUangDiterima || 0;
@@ -338,8 +340,7 @@ export async function executeTitip(params: TitipParams): Promise<void> {
     }
 
     txn.set(evtRef, kejadian);
-  });
-}
+  })};
 
 // ---------------- HITUNG ULANG TRANSACTION (SESUAI LAKU) ----------------
 export interface HitungUlangParams {
@@ -481,25 +482,31 @@ export async function executeHitungUlang(params: HitungUlangParams): Promise<voi
   }
 
   // Live Firestore Transaction
-  await runTransaction(db, async (txn) => {
+    await runTransaction(db, async (txn) => {
     const tokoRef = doc(db, 'saldo_stok', saldoTokoId);
     const gudangRef = doc(db, 'saldo_stok', saldoGudangId);
     const tagihanRef = doc(db, 'saldo_tagihan', tokoId);
     const evtRef = doc(db, 'kejadian', eventId);
 
+    // 1. BACA semua dulu
+    const perluGudang = statusSisa === 'kembali_ke_gudang' && qtySisa > 0;
     const tokoDoc = await txn.get(tokoRef);
+    const gudangDoc = perluGudang ? await txn.get(gudangRef) : null;
+    const tagihanDoc = await txn.get(tagihanRef);
+
+    // 2. Validasi stok toko
     if (!tokoDoc.exists() || (tokoDoc.data().jumlah || 0) < totalDiproses) {
       const sedia = tokoDoc.exists() ? tokoDoc.data().jumlah : 0;
       throw new Error(`Stok di toko tidak mencukupi! Tersedia: ${sedia}, Diproses: ${totalDiproses}`);
     }
 
+    // 3. TULIS
     txn.update(tokoRef, {
       jumlah: tokoDoc.data().jumlah - totalDiproses,
       updatedAt: Date.now(),
     });
 
-    if (statusSisa === 'kembali_ke_gudang' && qtySisa > 0) {
-      const gudangDoc = await txn.get(gudangRef);
+    if (gudangDoc) {
       if (gudangDoc.exists()) {
         txn.update(gudangRef, {
           jumlah: gudangDoc.data().jumlah + qtySisa,
@@ -520,7 +527,6 @@ export async function executeHitungUlang(params: HitungUlangParams): Promise<voi
       }
     }
 
-    const tagihanDoc = await txn.get(tagihanRef);
     if (tagihanDoc.exists()) {
       const curSeharusnya = tagihanDoc.data().totalNilaiSeharusnya || 0;
       const curDiterima = tagihanDoc.data().totalUangDiterima || 0;
@@ -543,8 +549,7 @@ export async function executeHitungUlang(params: HitungUlangParams): Promise<voi
     }
 
     txn.set(evtRef, kejadian);
-  });
-}
+  })};
 
 // ---------------- TARIK DAN GANTI TRANSACTION (BAYAR DI AWAL) ----------------
 export interface TarikGantiParams {
@@ -711,30 +716,35 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
   }
 
   // Live Firestore Transaction
-  await runTransaction(db, async (txn) => {
+    await runTransaction(db, async (txn) => {
     const tokoLamaRef = doc(db, 'saldo_stok', saldoTokoLamaId);
     const gudangLamaRef = doc(db, 'saldo_stok', saldoGudangLamaId);
     const gudangBaruRef = doc(db, 'saldo_stok', saldoGudangBaruId);
     const tokoBaruRef = doc(db, 'saldo_stok', saldoTokoBaruId);
     const evtRef = doc(db, 'kejadian', eventId);
 
+    // 1. BACA semua dulu
     const tokoLamaDoc = await txn.get(tokoLamaRef);
+    const gudangBaruDoc = await txn.get(gudangBaruRef);
+    const gudangLamaDoc =
+      statusSisa === 'kembali_ke_gudang' ? await txn.get(gudangLamaRef) : null;
+    const tokoBaruDoc = await txn.get(tokoBaruRef);
+
+    // 2. Validasi
     if (!tokoLamaDoc.exists() || (tokoLamaDoc.data().jumlah || 0) < qtyTarik) {
       throw new Error(`Stok lama di toko tidak mencukupi untuk ditarik!`);
     }
-
-    const gudangBaruDoc = await txn.get(gudangBaruRef);
     if (!gudangBaruDoc.exists() || (gudangBaruDoc.data().jumlah || 0) < qtyGanti) {
       throw new Error(`Stok pengganti di gudang tidak mencukupi!`);
     }
 
+    // 3. TULIS
     txn.update(tokoLamaRef, {
       jumlah: tokoLamaDoc.data().jumlah - qtyTarik,
       updatedAt: Date.now(),
     });
 
-    if (statusSisa === 'kembali_ke_gudang') {
-      const gudangLamaDoc = await txn.get(gudangLamaRef);
+    if (gudangLamaDoc) {
       if (gudangLamaDoc.exists()) {
         txn.update(gudangLamaRef, {
           jumlah: gudangLamaDoc.data().jumlah + qtyTarik,
@@ -760,7 +770,6 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
       updatedAt: Date.now(),
     });
 
-    const tokoBaruDoc = await txn.get(tokoBaruRef);
     if (tokoBaruDoc.exists()) {
       txn.update(tokoBaruRef, {
         jumlah: tokoBaruDoc.data().jumlah + qtyGanti,
@@ -781,8 +790,7 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
     }
 
     txn.set(evtRef, kejadian);
-  });
-}
+  });}
 
 // ---------------- PEMBAYARAN TRANSACTION ----------------
 export interface PembayaranParams {
