@@ -198,6 +198,7 @@ function TarikGantiForm() {
 
     setSubmitting(true);
     try {
+      const hargaLama = hppPerUnit || 0;
       await executeTarikGanti({
         tokoId: selectedToko.id,
         namaToko: selectedToko.namaToko,
@@ -210,6 +211,7 @@ function TarikGantiForm() {
         tglKadaluarsaBaru: selectedItemBaru.tglKadaluarsa,
         varianBaruId: selectedItemBaru.varianId,
         qtyGanti: numGanti,
+        hargaSnapshotLama: hargaLama,
         tanggalWib,
         catatan: catatan.trim() || '',
       });

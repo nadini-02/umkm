@@ -67,7 +67,7 @@ export default function DashboardPage() {
     .filter((s) => s.lokasiId !== 'gudang')
     .reduce((acc, curr) => acc + curr.jumlah, 0);
 
-  const expiryAlerts = detectExpiryAlerts(saldoStokList);
+  const expiryAlerts = detectExpiryAlerts(saldoStokList, mitraList);
   const expiredCount = expiryAlerts.filter((a) => a.status === 'expired').length;
   const nearExpiryCount = expiryAlerts.filter((a) => a.status === 'near_expiry').length;
 

@@ -58,7 +58,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       if (isMockFirebase) {
         // Mock authentication check
-        const ownerEmail = process.env.NEXT_PUBLIC_OWNER_EMAIL || 'owner@warisanmandeh.com';
+        const ownerEmail = process.env.NEXT_PUBLIC_OWNER_EMAIL || 'admin123@gmail.com';
         if (email.toLowerCase() === ownerEmail.toLowerCase() && pass.length >= 6) {
           const mockUser = {
             email: ownerEmail,
@@ -67,7 +67,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(mockUser));
           setUser(mockUser);
         } else {
-          throw new Error('Email atau kata sandi owner salah. (Default demo: owner@warisanmandeh.com / password123)');
+          throw new Error('Email atau kata sandi owner salah. (Default demo: admin123@gmail.com / password123)');
         }
       } else {
         await signInWithEmailAndPassword(auth, email, pass);
