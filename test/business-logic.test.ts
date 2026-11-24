@@ -857,135 +857,154 @@ test('Multi-Batch Titip Barang Atomik: Pengurangan Stok Gudang & Penambahan Stok
   assert.equal(evtTitip.nominalUang, 100000);
 });
 
-test('Tahap 6: Dashboard Beranda & Audit Trail Riwayat Kejadian (Dev B)', () => {
-  // Mock data transaksi
-  const sampleKejadianList: Kejadian[] = [
-    {
-      id: 'EVT-TITIP-001',
-      jenis: 'titip',
-      tanggalWib: '2026-11-23',
-      bulanWib: '2026-11',
-      tahunWib: '2026',
-      timestamp: 1763884800000,
-      tokoId: 'TOKO-1',
-      namaTokoSnapshot: 'Toko Segar Jaya',
-      modelBayar: 'bayar_di_awal',
-      baris: [
-        {
-          batchId: 'BATCH-20261123-001',
-          varianId: 'VAR-1',
-          namaItem: 'Kacang Tojin Gurih (Toples 1000g)',
-          qty: 10,
-          hargaSnapshot: 35000,
-          subtotal: 350000,
-        },
-      ],
-      nominalUang: 150000,
-      nilaiSeharusnya: 350000,
-      catatan: 'Penitipan perdana toples',
+test('PRD Kriteria 6: Audit Trail & Integritas Data (Rekonsiliasi Saldo vs Catatan Kejadian)', async () => {
+  const store = new Map<string, string>();
+  (globalThis as any).window = globalThis;
+  (globalThis as any).localStorage = {
+    getItem: (k: string) => store.get(k) || null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+    clear: () => store.clear(),
+  };
+
+  // 1. Produksi Batch A & B
+  await executeProduksi({
+    batch: {
+      id: 'BATCH-AUDIT-A',
+      produkId: 'P-1',
+      varianId: 'V-1',
+      namaProdukSnapshot: 'Kacang Tojin',
+      varianSnapshot: 'Toples 1000g',
+      tglProduksi: '2026-11-23',
+      tglKadaluarsa: '2027-01-01',
+      jumlahAwal: 50,
+      createdAt: Date.now(),
     },
-    {
-      id: 'EVT-BAYAR-001',
-      jenis: 'pembayaran',
-      tanggalWib: '2026-11-23',
-      bulanWib: '2026-11',
-      tahunWib: '2026',
-      timestamp: 1763888400000,
-      tokoId: 'TOKO-1',
-      namaTokoSnapshot: 'Toko Segar Jaya',
-      nominalUang: 200000,
-      nilaiSeharusnya: 0,
-      catatan: 'Pelunasan sisa tagihan via transfer',
-    },
-    {
-      id: 'EVT-EXP-001',
-      jenis: 'pengeluaran',
-      tanggalWib: '2026-11-23',
-      bulanWib: '2026-11',
-      tahunWib: '2026',
-      timestamp: 1763892000000,
-      nominalUang: 85000,
-      nilaiSeharusnya: 0,
-      catatan: 'Beli minyak goreng & bensin operasional',
-    },
-    {
-      id: 'EVT-HITUNG-001',
-      jenis: 'hitung_ulang',
-      tanggalWib: '2026-11-22',
-      bulanWib: '2026-11',
-      tahunWib: '2026',
-      timestamp: 1763798400000,
-      tokoId: 'TOKO-2',
-      namaTokoSnapshot: 'Warung Barokah',
-      modelBayar: 'sesuai_laku',
-      baris: [
-        {
-          batchId: 'BATCH-20261120-001',
-          varianId: 'VAR-2',
-          namaItem: 'Kue Bawang Renyah (Pouch 250g)',
-          qty: 15,
-          hargaSnapshot: 15000,
-          subtotal: 225000,
-          statusSisa: 'dibuang',
-          qtySisa: 5,
-        },
-      ],
-      nominalUang: 0,
-      nilaiSeharusnya: 225000,
-      catatan: 'Rekap mingguan rak kasir',
-    },
-  ];
-
-  // 1. Uji Filter Riwayat Berdasarkan Jenis
-  const filterTitip = sampleKejadianList.filter((k) => k.jenis === 'titip');
-  assert.equal(filterTitip.length, 1);
-  assert.equal(filterTitip[0].id, 'EVT-TITIP-001');
-
-  const filterBayar = sampleKejadianList.filter((k) => k.jenis === 'pembayaran');
-  assert.equal(filterBayar.length, 1);
-  assert.equal(filterBayar[0].nominalUang, 200000);
-
-  // 2. Uji Filter Riwayat Berdasarkan Toko
-  const filterToko1 = sampleKejadianList.filter((k) => k.tokoId === 'TOKO-1');
-  assert.equal(filterToko1.length, 2);
-
-  // 3. Uji Filter Riwayat Berdasarkan Tanggal (WIB)
-  const filterTgl23 = sampleKejadianList.filter((k) => k.tanggalWib === '2026-11-23');
-  assert.equal(filterTgl23.length, 3);
-
-  // 4. Uji Pencarian Teks (Search Query)
-  const searchQuery = 'minyak';
-  const matchSearch = sampleKejadianList.filter(
-    (k) =>
-      k.id.toLowerCase().includes(searchQuery) ||
-      (k.namaTokoSnapshot || '').toLowerCase().includes(searchQuery) ||
-      (k.catatan || '').toLowerCase().includes(searchQuery) ||
-      k.baris?.some((b) => b.namaItem.toLowerCase().includes(searchQuery))
-  );
-  assert.equal(matchSearch.length, 1);
-  assert.equal(matchSearch[0].id, 'EVT-EXP-001');
-
-  // 5. Uji Kalkulasi KPI Riwayat Terfilter
-  const totalKasMasuk = sampleKejadianList
-    .filter((k) => k.jenis === 'pembayaran' || (k.jenis === 'titip' && k.nominalUang > 0))
-    .reduce((acc, curr) => acc + curr.nominalUang, 0);
-  assert.equal(totalKasMasuk, 350000); // 150.000 + 200.000
-
-  const totalPengeluaran = sampleKejadianList
-    .filter((k) => k.jenis === 'pengeluaran')
-    .reduce((acc, curr) => acc + curr.nominalUang, 0);
-  assert.equal(totalPengeluaran, 85000);
-
-  const totalHakTagih = sampleKejadianList.reduce((acc, curr) => acc + curr.nilaiSeharusnya, 0);
-  assert.equal(totalHakTagih, 575000); // 350.000 + 225.000
-
-  let wasteQty = 0;
-  sampleKejadianList.forEach((k) => {
-    k.baris?.forEach((b) => {
-      if (b.statusSisa === 'dibuang') {
-        wasteQty += b.qtySisa || b.qty || 0;
-      }
-    });
   });
-  assert.equal(wasteQty, 5); // 5 bks dibuang
+
+  await executeProduksi({
+    batch: {
+      id: 'BATCH-AUDIT-B',
+      produkId: 'P-2',
+      varianId: 'V-2',
+      namaProdukSnapshot: 'Kue Bawang',
+      varianSnapshot: 'Plastik 250g',
+      tglProduksi: '2026-11-23',
+      tglKadaluarsa: '2027-02-01',
+      jumlahAwal: 40,
+      createdAt: Date.now(),
+    },
+  });
+
+  // 2. Titip ke Toko 1 (Bayar di Awal): 20 bks @ 35.000 = 700.000, bayar di muka 200.000 (sisa piutang 500.000)
+  await executeTitip({
+    tokoId: 'TOKO-AUDIT-1',
+    namaToko: 'Toko Berkah',
+    batchId: 'BATCH-AUDIT-A',
+    varianId: 'V-1',
+    namaItem: 'Kacang Tojin (Toples 1000g)',
+    tglKadaluarsa: '2027-01-01',
+    qty: 20,
+    hargaSnapshot: 35000,
+    modelBayar: 'bayar_di_awal',
+    bayarLangsung: 200000,
+  });
+
+  // 3. Titip ke Toko 2 (Sesuai Laku): 25 bks @ 15.000 (belum ada hak tagih)
+  await executeTitip({
+    tokoId: 'TOKO-AUDIT-2',
+    namaToko: 'Warung Mandiri',
+    batchId: 'BATCH-AUDIT-B',
+    varianId: 'V-2',
+    namaItem: 'Kue Bawang (Plastik 250g)',
+    tglKadaluarsa: '2027-02-01',
+    qty: 25,
+    hargaSnapshot: 15000,
+    modelBayar: 'sesuai_laku',
+  });
+
+  // 4. Hitung Ulang Toko 2 (Sesuai Laku): 15 laku, 10 sisa kembali ke gudang
+  // Hak tagih terbentuk: 15 * 15.000 = 225.000
+  await executeHitungUlang({
+    tokoId: 'TOKO-AUDIT-2',
+    namaToko: 'Warung Mandiri',
+    batchId: 'BATCH-AUDIT-B',
+    namaItem: 'Kue Bawang (Plastik 250g)',
+    varianId: 'V-2',
+    qtyLaku: 15,
+    qtySisa: 10,
+    statusSisa: 'kembali_ke_gudang',
+    hargaSnapshot: 15000,
+  });
+
+  // 4b. Pembayaran kasir dari Toko 2: setor 150.000 -> sisa piutang 75.000
+  await executePembayaran({
+    tokoId: 'TOKO-AUDIT-2',
+    namaToko: 'Warung Mandiri',
+    nominalBayar: 150000,
+  });
+
+  // 5. Tarik & Ganti di Toko 1 (Bayar di Awal): Tarik 5 bks Batch A lama (dibuang/waste), ganti 5 bks Batch B baru dari gudang
+  await executeTarikGanti({
+    tokoId: 'TOKO-AUDIT-1',
+    namaToko: 'Toko Berkah',
+    batchLamaId: 'BATCH-AUDIT-A',
+    namaItemLama: 'Kacang Tojin (Toples 1000g)',
+    qtyTarik: 5,
+    statusSisa: 'dibuang',
+    batchBaruId: 'BATCH-AUDIT-B',
+    namaItemBaru: 'Kue Bawang (Plastik 250g)',
+    tglKadaluarsaBaru: '2027-02-01',
+    varianBaruId: 'V-2',
+    qtyGanti: 5,
+  });
+
+  // 6. Pembayaran Toko 1: Setor 300.000 dari sisa piutang 500.000 -> sisa piutang menjadi 200.000
+  await executePembayaran({
+    tokoId: 'TOKO-AUDIT-1',
+    namaToko: 'Toko Berkah',
+    nominalBayar: 300000,
+  });
+
+  // 7. Pengeluaran operasional UMKM (tidak boleh mencemari piutang toko atau stok snack)
+  await executePengeluaran({
+    nominal: 75000,
+    kategori: 'Bensin & Transportasi',
+  });
+
+  // 8. Ambil seluruh data dari persistence store
+  const kejadianList: Kejadian[] = JSON.parse(store.get('wm_kejadian') || '[]');
+  const saldoStokList: SaldoStok[] = JSON.parse(store.get('wm_saldo_stok') || '[]');
+  const saldoTagihanList: SaldoTagihan[] = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
+
+  // 9. Lakukan audit integritas data Kriteria 6
+  const report = verifyDataIntegrity(kejadianList, saldoStokList, saldoTagihanList);
+  if (report.discrepancies.length > 0) {
+    console.error('AUDIT DISCREPANCIES:', JSON.stringify(report.discrepancies, null, 2));
+  }
+
+  assert.equal(report.isSynchronized, true);
+  assert.equal(report.discrepancies.length, 0);
+  assert.ok(report.totalKejadianCount >= 6);
+
+  // 10. Pengujian Deteksi Anomali:
+  // Kasus A: Simulasi manipulasi saldo piutang secara ilegal (+ Rp 50.000)
+  const corruptedTagihan = saldoTagihanList.map((t) =>
+    t.tokoId === 'TOKO-AUDIT-1' ? { ...t, tagihanTerbuka: t.tagihanTerbuka + 50000 } : t
+  );
+  const reportCorruptTagihan = verifyDataIntegrity(kejadianList, saldoStokList, corruptedTagihan);
+  assert.equal(reportCorruptTagihan.isSynchronized, false);
+  assert.equal(reportCorruptTagihan.discrepancies.length, 1);
+  assert.equal(reportCorruptTagihan.discrepancies[0].type, 'tagihan');
+  assert.equal(reportCorruptTagihan.discrepancies[0].diff, 50000);
+
+  // Kasus B: Simulasi manipulasi saldo stok secara ilegal (-5 bks di gudang)
+  const corruptedStok = saldoStokList.map((s) =>
+    s.id === 'BATCH-AUDIT-A_gudang' ? { ...s, jumlah: s.jumlah - 5 } : s
+  );
+  const reportCorruptStok = verifyDataIntegrity(kejadianList, corruptedStok, saldoTagihanList);
+  assert.equal(reportCorruptStok.isSynchronized, false);
+  assert.equal(reportCorruptStok.discrepancies.length, 1);
+  assert.equal(reportCorruptStok.discrepancies[0].type, 'stok');
+  assert.equal(reportCorruptStok.discrepancies[0].diff, -5);
 });
