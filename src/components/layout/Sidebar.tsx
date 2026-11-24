@@ -56,16 +56,16 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
   ];
 
   const content = (
-    <div className="flex flex-col h-full bg-white border-r border-gray-100 p-4">
+    <div className="flex flex-col h-full bg-emerald-50/60 border-r border-emerald-100/80 p-4">
       {/* Mobile Drawer Header */}
-      <div className="flex items-center justify-between pb-4 border-b border-gray-100 md:hidden mb-4">
+      <div className="flex items-center justify-between pb-4 border-b border-emerald-100 md:hidden mb-4">
         <div>
           <h2 className="font-bold text-gray-900">Menu Navigasi</h2>
-          <p className="text-xs text-gray-500">Semua Fitur Warisan Mandeh</p>
+          <p className="text-xs text-emerald-800/70">Semua Fitur Warisan Mandeh</p>
         </div>
         <button
           onClick={onCloseMobile}
-          className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+          className="p-1.5 rounded-lg text-emerald-700 hover:text-emerald-950 hover:bg-emerald-100/80 cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
@@ -74,7 +74,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
       <nav className="flex-1 space-y-6 overflow-y-auto">
         {navigationGroups.map((group) => (
           <div key={group.title}>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mb-2 px-2.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-800/70 mb-2 px-2.5">
               {group.title}
             </p>
             <div className="space-y-1">
@@ -86,13 +86,13 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
                     key={item.href}
                     href={item.href}
                     onClick={onCloseMobile}
-                    className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${isActive
-                      ? 'bg-emerald-50 text-emerald-800 font-semibold'
-                      : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'
+                    className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${isActive
+                      ? 'bg-emerald-700 text-white font-semibold shadow-xs'
+                      : 'text-emerald-950/80 hover:bg-emerald-100/70 hover:text-emerald-950'
                       }`}
                   >
                     <Icon
-                      className={`w-4 h-4 ${isActive ? 'text-emerald-700' : 'text-gray-400'
+                      className={`w-4 h-4 ${isActive ? 'text-white' : 'text-emerald-700/70'
                         }`}
                     />
                     <span>{item.label}</span>
@@ -108,8 +108,8 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
 
   return (
     <>
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:block w-64 shrink-0 border-r border-gray-100 min-h-[calc(100vh-61px)] print:hidden">
+      {/* Desktop Sidebar (Sticky & Stay on Scroll) */}
+      <aside className="hidden md:block w-64 shrink-0 border-r border-emerald-100/80 sticky top-[61px] h-[calc(100vh-61px)] overflow-hidden print:hidden">
         {content}
       </aside>
 
@@ -120,7 +120,7 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
             className="fixed inset-0 bg-black/40 backdrop-blur-xs animate-in fade-in"
             onClick={onCloseMobile}
           />
-          <div className="fixed inset-y-0 right-0 w-4/5 max-w-xs bg-white shadow-2xl z-50 animate-in slide-in-from-right duration-200">
+          <div className="fixed inset-y-0 right-0 w-4/5 max-w-xs bg-emerald-50/95 shadow-2xl z-50 animate-in slide-in-from-right duration-200">
             {content}
           </div>
         </div>
