@@ -261,7 +261,7 @@ export default function LaporanPage() {
   };
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-6 pb-12 print:space-y-4 print:pb-0">
       {/* HEADER CETAK FORMAL (Hanya Tampil Saat Dicetak / Disimpan PDF) */}
       <div className="hidden print:block border-b-2 border-gray-900 pb-3 mb-6">
         <h1 className="text-xl font-black uppercase text-gray-900 tracking-wide">

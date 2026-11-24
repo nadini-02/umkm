@@ -42,8 +42,8 @@ export function BottomNav({ onOpenMobileMenu }: BottomNavProps) {
               >
                 <div
                   className={`w-12 h-12 rounded-full flex items-center justify-center shadow-md transition-transform active:scale-90 ${isActive
-                      ? 'bg-emerald-700 text-white ring-4 ring-emerald-100'
-                      : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    ? 'bg-emerald-700 text-white ring-4 ring-emerald-100'
+                    : 'bg-emerald-600 text-white hover:bg-emerald-700'
                     }`}
                 >
                   <Icon className="w-6 h-6" />
@@ -61,8 +61,8 @@ export function BottomNav({ onOpenMobileMenu }: BottomNavProps) {
               href={item.href}
               aria-label={item.label}
               className={`flex flex-col items-center justify-center min-h-[48px] min-w-[48px] py-1 px-2.5 rounded-xl transition-all active:scale-95 ${isActive
-                  ? 'text-emerald-700 font-extrabold'
-                  : 'text-gray-500 hover:text-gray-800'
+                ? 'text-emerald-700 font-extrabold'
+                : 'text-gray-500 hover:text-gray-800'
                 }`}
             >
               <Icon className="w-5 h-5 mb-0.5" />
