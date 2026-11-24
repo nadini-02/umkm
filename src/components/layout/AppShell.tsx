@@ -28,17 +28,16 @@ function InnerAppShell({ children }: { children: React.ReactNode }) {
     if (!loading && !user && !isLoginPage) {
       router.push('/login');
     }
+    if (!loading && user && isLoginPage) {
+      router.push('/');
+    }
   }, [user, loading, isLoginPage, router]);
-
-  if (loading) {
-    return <LoadingScreen />;
-  }
 
   if (isLoginPage) {
     return <main className="min-h-screen bg-gray-50">{children}</main>;
   }
 
-  if (!user) {
+  if (loading || !user) {
     return <LoadingScreen />;
   }
 

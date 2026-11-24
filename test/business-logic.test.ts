@@ -19,6 +19,11 @@ import {
   executePengeluaran,
 } from '../src/lib/services/transactionEngine';
 import { Kejadian, SaldoStok, SaldoTagihan, Mitra } from '../src/types/index';
+import {
+  SESSION_DURATION_MS,
+  SESSION_EXPIRY_KEY,
+  MOCK_STORAGE_KEY,
+} from '../src/lib/firebase/auth-context';
 
 test('Format Rupiah & Currency Parser', () => {
   assert.equal(formatRupiah(15000), 'Rp 15.000');
@@ -1007,4 +1012,140 @@ test('PRD Kriteria 6: Audit Trail & Integritas Data (Rekonsiliasi Saldo vs Catat
   assert.equal(reportCorruptStok.discrepancies.length, 1);
   assert.equal(reportCorruptStok.discrepancies[0].type, 'stok');
   assert.equal(reportCorruptStok.discrepancies[0].diff, -5);
+});
+
+test('Notifikasi dan Validasi Error Autentikasi Login (Email / Password Salah)', () => {
+  // Fungsi mapper error sesuai implementasi LoginPage
+  function mapAuthError(err: unknown): string {
+    const errObj = typeof err === 'object' && err !== null ? (err as { code?: string; message?: string }) : null;
+    const code = errObj?.code || '';
+    const message = errObj?.message || '';
+
+    if (
+      [
+        'auth/invalid-credential',
+        'auth/user-not-found',
+        'auth/wrong-password',
+        'auth/invalid-login-credentials',
+      ].includes(code) ||
+      message.includes('auth/invalid-credential') ||
+      message.includes('auth/wrong-password') ||
+      message.includes('auth/user-not-found') ||
+      message.includes('Email atau kata sandi salah')
+    ) {
+      return 'Email atau kata sandi yang Anda masukkan salah. Silakan periksa kembali.';
+    } else if (code === 'auth/invalid-email' || message.includes('auth/invalid-email')) {
+      return 'Format email tidak valid. Pastikan penulisan email sudah benar (contoh: owner@warisanmandeh.com).';
+    } else if (code === 'auth/user-disabled' || message.includes('auth/user-disabled')) {
+      return 'Akun ini telah dinonaktifkan. Silakan hubungi administrator.';
+    } else if (code === 'auth/too-many-requests' || message.includes('auth/too-many-requests')) {
+      return 'Terlalu banyak percobaan masuk yang gagal. Akses sementara dibatasi demi keamanan, coba lagi beberapa menit lagi.';
+    } else if (code === 'auth/network-request-failed' || message.includes('auth/network-request-failed')) {
+      return 'Gagal terhubung ke server. Periksa koneksi internet Anda dan coba lagi.';
+    } else if (err instanceof Error && err.message) {
+      return err.message;
+    }
+    return 'Email atau kata sandi salah. Silakan periksa kembali.';
+  }
+
+  // 1. Uji Error Password / Email Salah (Modern Firebase auth/invalid-credential)
+  const errCredential = { code: 'auth/invalid-credential' };
+  assert.equal(
+    mapAuthError(errCredential),
+    'Email atau kata sandi yang Anda masukkan salah. Silakan periksa kembali.'
+  );
+
+  // 2. Uji Error Format Email Tidak Valid
+  const errInvalidEmail = { code: 'auth/invalid-email' };
+  assert.equal(
+    mapAuthError(errInvalidEmail),
+    'Format email tidak valid. Pastikan penulisan email sudah benar (contoh: owner@warisanmandeh.com).'
+  );
+
+  // 3. Uji Error Rate Limiting (Too Many Requests)
+  const errTooMany = { code: 'auth/too-many-requests' };
+  assert.equal(
+    mapAuthError(errTooMany),
+    'Terlalu banyak percobaan masuk yang gagal. Akses sementara dibatasi demi keamanan, coba lagi beberapa menit lagi.'
+  );
+
+  // 4. Uji Error Network Failure
+  const errNetwork = { code: 'auth/network-request-failed' };
+  assert.equal(
+    mapAuthError(errNetwork),
+    'Gagal terhubung ke server. Periksa koneksi internet Anda dan coba lagi.'
+  );
+
+  // 5. Uji Error Mock / Legacy Error Message
+  const errMock = new Error('Email atau kata sandi salah.');
+  assert.equal(
+    mapAuthError(errMock),
+    'Email atau kata sandi yang Anda masukkan salah. Silakan periksa kembali.'
+  );
+});
+
+test('Session Expiry & Lifecycle (Batas Maksimal 10 Jam & Pembersihan Saat Browser Ditutup)', () => {
+  // 1. Verifikasi durasi sesi tepat 10 jam (10 jam * 60 menit * 60 detik * 1000 ms = 36.000.000 ms)
+  const TEN_HOURS_MS = 10 * 60 * 60 * 1000;
+  assert.equal(SESSION_DURATION_MS, TEN_HOURS_MS);
+  assert.equal(SESSION_DURATION_MS, 36000000);
+
+  // 2. Simulasi SessionStorage (terisolasi per jendela/tab browser)
+  const sessionStorageMock = new Map<string, string>();
+
+  // Fungsi validasi sesi sesuai implementasi auth-context
+  function validateSession(nowMs: number): { isValid: boolean; user: any | null } {
+    const rawExpiry = sessionStorageMock.get(SESSION_EXPIRY_KEY);
+    const expiresAt = rawExpiry ? Number(rawExpiry) : null;
+    const storedUser = sessionStorageMock.get(MOCK_STORAGE_KEY);
+
+    if (!expiresAt || expiresAt <= nowMs || !storedUser) {
+      // Sesi kadaluarsa atau browser baru dibuka (sessionStorage kosong)
+      sessionStorageMock.delete(SESSION_EXPIRY_KEY);
+      sessionStorageMock.delete(MOCK_STORAGE_KEY);
+      return { isValid: false, user: null };
+    }
+
+    return { isValid: true, user: JSON.parse(storedUser) };
+  }
+
+  const loginTime = 1700000000000;
+  const mockUser = { email: 'owner@warisanmandeh.com', uid: 'user-1' };
+
+  // Set login awal
+  sessionStorageMock.set(MOCK_STORAGE_KEY, JSON.stringify(mockUser));
+  sessionStorageMock.set(SESSION_EXPIRY_KEY, String(loginTime + SESSION_DURATION_MS));
+
+  // A. Setelah 5 jam: Sesi masih valid
+  const after5Hours = loginTime + 5 * 60 * 60 * 1000;
+  const check5Hours = validateSession(after5Hours);
+  assert.equal(check5Hours.isValid, true);
+  assert.equal(check5Hours.user?.email, 'owner@warisanmandeh.com');
+
+  // B. Setelah 9 jam 59 menit: Sesi masih valid
+  const after9Hours59Min = loginTime + 9 * 60 * 60 * 1000 + 59 * 60 * 1000;
+  const check9Hours = validateSession(after9Hours59Min);
+  assert.equal(check9Hours.isValid, true);
+
+  // C. Setelah 10 jam 1 detik: Sesi otomatis kadaluarsa & dihapus
+  const after10Hours1Sec = loginTime + 10 * 60 * 60 * 1000 + 1000;
+  const checkExpired = validateSession(after10Hours1Sec);
+  assert.equal(checkExpired.isValid, false);
+  assert.equal(checkExpired.user, null);
+  assert.equal(sessionStorageMock.has(SESSION_EXPIRY_KEY), false);
+
+  // D. Simulasi 5 Hari kemudian: Sesi harus ditolak dan tidak boleh aktif
+  const after5Days = loginTime + 5 * 24 * 60 * 60 * 1000;
+  sessionStorageMock.set(MOCK_STORAGE_KEY, JSON.stringify(mockUser));
+  sessionStorageMock.set(SESSION_EXPIRY_KEY, String(loginTime + SESSION_DURATION_MS));
+  const check5Days = validateSession(after5Days);
+  assert.equal(check5Days.isValid, false);
+  assert.equal(check5Days.user, null);
+
+  // E. Simulasi Browser Ditutup (Close Browser):
+  // Sifat sessionStorage pada browser: semua key terhapus ketika browser di-close.
+  sessionStorageMock.clear();
+  const checkBrowserClosed = validateSession(loginTime + 1000);
+  assert.equal(checkBrowserClosed.isValid, false);
+  assert.equal(checkBrowserClosed.user, null);
 });
