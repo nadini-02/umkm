@@ -8,7 +8,7 @@ export function Navbar() {
   const { user, logout, isMock } = useAuth();
 
   return (
-    <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-gray-100 px-4 py-3 sm:px-6 flex items-center justify-between">
+    <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-gray-100 px-4 py-3 sm:px-6 flex items-center justify-between print:hidden">
       <div className="flex items-center gap-2.5">
         <div className="w-9 h-9 rounded-xl bg-emerald-600 flex items-center justify-center text-white shadow-sm shadow-emerald-600/30">
           <Store className="w-5 h-5" />

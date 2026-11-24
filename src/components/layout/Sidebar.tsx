@@ -109,13 +109,13 @@ export function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarProps) {
   return (
     <>
       {/* Desktop Sidebar */}
-      <aside className="hidden md:block w-64 shrink-0 border-r border-gray-100 min-h-[calc(100vh-61px)]">
+      <aside className="hidden md:block w-64 shrink-0 border-r border-gray-100 min-h-[calc(100vh-61px)] print:hidden">
         {content}
       </aside>
 
       {/* Mobile Drawer Backdrop */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 md:hidden">
+        <div className="fixed inset-0 z-50 md:hidden print:hidden">
           <div
             className="fixed inset-0 bg-black/40 backdrop-blur-xs animate-in fade-in"
             onClick={onCloseMobile}

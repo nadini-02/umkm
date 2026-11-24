@@ -43,14 +43,14 @@ function InnerAppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col text-gray-900">
+    <div className="min-h-screen bg-gray-50 flex flex-col text-gray-900 print:bg-white print:min-h-0">
       <Navbar />
-      <div className="flex flex-1">
+      <div className="flex flex-1 print:block">
         <Sidebar
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full pb-24 md:pb-8">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full pb-24 md:pb-8 print:p-0 print:pb-0 print:max-w-none print:w-full">
           {children}
         </main>
       </div>
