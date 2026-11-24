@@ -9,6 +9,7 @@ import {
   filterKejadianByPeriod,
   detectExpiryAlerts,
 } from '../src/lib/services/reportService';
+import { verifyDataIntegrity } from '../src/lib/services/reconciliationService';
 import {
   executeProduksi,
   executeTitip,
@@ -17,7 +18,7 @@ import {
   executePembayaran,
   executePengeluaran,
 } from '../src/lib/services/transactionEngine';
-import { Kejadian, SaldoStok, Mitra } from '../src/types/index';
+import { Kejadian, SaldoStok, SaldoTagihan, Mitra } from '../src/types/index';
 
 test('Format Rupiah & Currency Parser', () => {
   assert.equal(formatRupiah(15000), 'Rp 15.000');

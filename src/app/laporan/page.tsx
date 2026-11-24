@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import dayjs from 'dayjs';
 import {
   getKejadianList,
@@ -16,6 +17,7 @@ import {
   ReportSummary,
   ExpiryAlertItem,
 } from '@/lib/services/reportService';
+import { verifyDataIntegrity, IntegrityReport } from '@/lib/services/reconciliationService';
 import { Kejadian, SaldoStok, SaldoTagihan, Mitra } from '@/types';
 import { formatRupiah } from '@/lib/utils/currency';
 import { getWibDate, formatDateIndo } from '@/lib/utils/date';
@@ -40,6 +42,9 @@ import {
   ShoppingBag,
   Award,
   Info,
+  ShieldCheck,
+  ShieldAlert,
+  ExternalLink,
 } from 'lucide-react';
 
 export default function LaporanPage() {
@@ -47,8 +52,12 @@ export default function LaporanPage() {
   const [saldoStokList, setSaldoStokList] = useState<SaldoStok[]>([]);
   const [tagihanList, setTagihanList] = useState<SaldoTagihan[]>([]);
   const [mitraList, setMitraList] = useState<Mitra[]>([]);
+  const [auditReport, setAuditReport] = useState<IntegrityReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [auditing, setAuditing] = useState(false);
+  const [lastAuditedTime, setLastAuditedTime] = useState<string>('');
+  const [justAudited, setJustAudited] = useState(false);
 
   // Filter State (WIB Asia/Jakarta)
   const now = getWibDate();
@@ -71,6 +80,11 @@ export default function LaporanPage() {
       setSaldoStokList(s);
       setTagihanList(t);
       setMitraList(m);
+
+      // Jalankan audit integritas buku kas & stok otomatis
+      const rep = verifyDataIntegrity(k, s, t);
+      setAuditReport(rep);
+      setLastAuditedTime(getWibDate().format('HH:mm:ss [WIB]'));
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -114,6 +128,40 @@ export default function LaporanPage() {
     window.print();
   };
 
+  // Memicu verifikasi audit trail secara manual dengan feedback visual
+  const handleRunAudit = async () => {
+    setAuditing(true);
+    setJustAudited(false);
+
+    try {
+      // Delay ergonomis 600ms bersamaan dengan pengambilan data segar
+      const [fetchedData] = await Promise.all([
+        Promise.all([
+          getKejadianList(),
+          getSaldoStokList(),
+          getSaldoTagihanList(),
+        ]),
+        new Promise((resolve) => setTimeout(resolve, 600)),
+      ]);
+
+      const [k, s, t] = fetchedData;
+      setKejadianList(k);
+      setSaldoStokList(s);
+      setTagihanList(t);
+
+      const rep = verifyDataIntegrity(k, s, t);
+      setAuditReport(rep);
+      setLastAuditedTime(getWibDate().format('HH:mm:ss [WIB]'));
+      setJustAudited(true);
+
+      setTimeout(() => {
+        setJustAudited(false);
+      }, 4000);
+    } finally {
+      setAuditing(false);
+    }
+  };
+
   // In-Memory Filtering & Agregasi Cepat (0 ms latency)
   const filter: ReportFilter = {
     periodType,
@@ -141,6 +189,59 @@ export default function LaporanPage() {
 
   const isStoreFilterActive = selectedTokoId !== 'all';
   const selectedTokoObj = mitraList.find((m) => m.id === selectedTokoId);
+
+  // ---------------- REKONSILIASI TAGIHAN TOKO MITRA (FR-62) ----------------
+  const mitraRekonList = mitraList.map((m) => {
+    // Kejadian periode aktif khusus toko ini
+    const tokoEvtsInPeriod = kejadianInPeriod.filter((k) => k.tokoId === m.id);
+
+    // Hak tagih terbentuk di periode ini (titip bayar awal + hitung ulang laku)
+    const hakTagihPeriode = tokoEvtsInPeriod.reduce((acc, curr) => {
+      if (curr.jenis === 'titip' && curr.modelBayar === 'bayar_di_awal') {
+        return acc + (curr.nilaiSeharusnya || 0);
+      }
+      if (curr.jenis === 'hitung_ulang') {
+        return acc + (curr.nilaiSeharusnya || 0);
+      }
+      return acc;
+    }, 0);
+
+    // Kas diterima di periode ini (bayar di muka saat titip + pelunasan pembayaran)
+    const kasMasukPeriode = tokoEvtsInPeriod.reduce((acc, curr) => {
+      if (curr.jenis === 'titip' && curr.modelBayar === 'bayar_di_awal') {
+        return acc + (curr.nominalUang || 0);
+      }
+      if (curr.jenis === 'pembayaran') {
+        return acc + (curr.nominalUang || 0);
+      }
+      return acc;
+    }, 0);
+
+    // Saldo kumulatif tagihan terbuka saat ini (ledger saldo_tagihan)
+    const saldoToko = tagihanList.find((t) => t.tokoId === m.id);
+    const tagihanTerbukaSaatIni = saldoToko ? saldoToko.tagihanTerbuka : 0;
+    const totalNilaiSeharusnyaAllTime = saldoToko ? saldoToko.totalNilaiSeharusnya : 0;
+    const totalUangDiterimaAllTime = saldoToko ? saldoToko.totalUangDiterima : 0;
+
+    return {
+      toko: m,
+      hakTagihPeriode,
+      kasMasukPeriode,
+      tagihanTerbukaSaatIni,
+      totalNilaiSeharusnyaAllTime,
+      totalUangDiterimaAllTime,
+    };
+  });
+
+  // Filter tampilan tabel rekonsiliasi sesuai selectedTokoId
+  const displayedMitraRekon =
+    selectedTokoId === 'all'
+      ? mitraRekonList
+      : mitraRekonList.filter((r) => r.toko.id === selectedTokoId);
+
+  const totalHakTagihDisplayed = displayedMitraRekon.reduce((acc, r) => acc + r.hakTagihPeriode, 0);
+  const totalKasMasukDisplayed = displayedMitraRekon.reduce((acc, r) => acc + r.kasMasukPeriode, 0);
+  const totalPiutangTerbukaDisplayed = displayedMitraRekon.reduce((acc, r) => acc + r.tagihanTerbukaSaatIni, 0);
 
   // Label Human-Readable Periode
   const formatPeriodTitle = () => {
@@ -196,17 +297,17 @@ export default function LaporanPage() {
             size="sm"
             onClick={() => loadData(true)}
             disabled={refreshing || loading}
-            className="flex items-center gap-1.5"
+            className="flex items-center gap-1.5 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-emerald-600' : ''}`} />
-            <span>{refreshing ? 'Memperbarui...' : 'Segarkan Data'}</span>
+            <span>{refreshing ? 'Memperbarui...' : 'Refresh Data'}</span>
           </Button>
 
           <Button
             variant="primary"
             size="sm"
             onClick={handlePrint}
-            className="flex items-center gap-1.5 shadow-sm"
+            className="flex items-center gap-1.5 shadow-sm cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Cetak / Simpan PDF</span>
@@ -215,7 +316,7 @@ export default function LaporanPage() {
       </div>
 
       {/* FILTER BAR GANDA: WAKTU & TOKO (Disembunyikan Saat Print) */}
-      <Card className="print:hidden p-3.5 space-y-3 bg-white border-gray-200">
+      <Card className="print:hidden p-3.5 space-y-3 bg-white border-gray-200 shadow-xs">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
           {/* Filter Tipe Periode & Navigasi Tanggal Cepat */}
           <div className="flex flex-wrap items-center gap-2">
@@ -225,9 +326,9 @@ export default function LaporanPage() {
                 <button
                   key={type}
                   onClick={() => handlePeriodTypeChange(type)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-all ${periodType === type
-                    ? 'bg-white text-emerald-800 shadow-xs'
-                    : 'text-gray-500 hover:text-gray-800'
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-all cursor-pointer ${periodType === type
+                      ? 'bg-white text-emerald-800 shadow-xs'
+                      : 'text-gray-500 hover:text-gray-800'
                     }`}
                 >
                   {type === 'daily' ? 'Harian' : type === 'monthly' ? 'Bulanan' : 'Tahunan'}
@@ -240,7 +341,7 @@ export default function LaporanPage() {
               <button
                 onClick={handlePrevPeriod}
                 title="Periode Sebelumnya"
-                className="p-1 rounded-lg hover:bg-gray-200 text-gray-600 transition-colors"
+                className="p-1 rounded-lg hover:bg-gray-200 text-gray-600 transition-colors cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -255,7 +356,7 @@ export default function LaporanPage() {
               <button
                 onClick={handleNextPeriod}
                 title="Periode Berikutnya"
-                className="p-1 rounded-lg hover:bg-gray-200 text-gray-600 transition-colors"
+                className="p-1 rounded-lg hover:bg-gray-200 text-gray-600 transition-colors cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -268,7 +369,7 @@ export default function LaporanPage() {
             <select
               value={selectedTokoId}
               onChange={(e) => setSelectedTokoId(e.target.value)}
-              className="w-full md:w-64 px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-emerald-200"
+              className="w-full md:w-64 px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-emerald-200 cursor-pointer"
             >
               <option value="all">Semua Toko Mitra (Agregat Bisnis)</option>
               {mitraList.map((m) => (
@@ -294,7 +395,7 @@ export default function LaporanPage() {
             </div>
             <button
               onClick={() => setSelectedTokoId('all')}
-              className="text-[11px] font-bold text-blue-700 underline hover:text-blue-900 shrink-0"
+              className="text-[11px] font-bold text-blue-700 underline hover:text-blue-900 shrink-0 cursor-pointer"
             >
               Reset ke Semua Toko
             </button>
@@ -302,200 +403,240 @@ export default function LaporanPage() {
         )}
       </Card>
 
+      {/* WIDGET STATUS INTEGRITAS BUKU KAS & STOK (PRD Kriteria 6) */}
+      <Card
+        className={`p-4 shadow-xs transition-all border ${auditReport?.isSynchronized
+            ? 'bg-gradient-to-r from-emerald-50/60 to-white border-emerald-200'
+            : auditReport
+              ? 'bg-gradient-to-r from-rose-50/80 to-white border-rose-300'
+              : 'bg-white border-gray-200'
+          }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3">
+            <div
+              className={`p-2.5 rounded-xl shrink-0 ${auditReport?.isSynchronized ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                }`}
+            >
+              {auditReport?.isSynchronized ? (
+                <ShieldCheck className="w-6 h-6" />
+              ) : (
+                <ShieldAlert className="w-6 h-6" />
+              )}
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-base font-bold text-gray-900">
+                  Audit Trail & Integritas Data (PRD Kriteria 6)
+                </h2>
+                <Badge variant={auditReport?.isSynchronized ? 'green' : 'red'} size="sm">
+                  {auditReport?.isSynchronized ? 'Sinkron 100%' : 'Ada Selisih!'}
+                </Badge>
+                {justAudited && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800 bg-emerald-100/90 border border-emerald-300 px-2 py-0.5 rounded-full transition-all animate-pulse">
+                    <CheckCircle className="w-3 h-3 text-emerald-600" />
+                    Audit Selesai
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-gray-500 mt-0.5">
+                {auditReport?.isSynchronized
+                  ? `Seluruh saldo stok (${auditReport.totalStokAudited} batch/lokasi) & piutang (${auditReport.totalTagihanAudited} toko) tepat identik dengan rekam jejak ${auditReport.totalKejadianCount} catatan kejadian.`
+                  : auditReport
+                    ? `Ditemukan ${auditReport.discrepancies.length} selisih antara saldo aktual dan rekaman kejadian!`
+                    : 'Audit integritas belum dijalankan.'}
+              </p>
+              {lastAuditedTime && (
+                <div className="flex items-center gap-1.5 text-[11px] text-gray-400 mt-1">
+                  <span>Terakhir diverifikasi:</span>
+                  <span className="font-semibold text-gray-700 bg-gray-100 px-1.5 py-0.5 rounded text-[10px]">
+                    {lastAuditedTime}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 self-end sm:self-auto print:hidden">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleRunAudit}
+              disabled={auditing}
+              className="cursor-pointer text-xs flex items-center gap-1.5 transition-transform active:scale-95"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${auditing ? 'animate-spin text-emerald-600' : ''}`} />
+              <span>{auditing ? 'Memverifikasi...' : 'Audit Ulang Data'}</span>
+            </Button>
+          </div>
+        </div>
+
+        {/* Jika terdeteksi selisih / anomali */}
+        {auditReport && !auditReport.isSynchronized && auditReport.discrepancies.length > 0 && (
+          <div className="mt-3 pt-3 border-t border-rose-200/60 space-y-1.5">
+            <span className="text-xs font-bold text-rose-800 uppercase tracking-wider">
+              Daftar Anomali / Inkonsistensi Saldo:
+            </span>
+            <div className="divide-y divide-rose-100 max-h-40 overflow-y-auto">
+              {auditReport.discrepancies.map((d, idx) => (
+                <div key={idx} className="py-1.5 text-xs flex items-center justify-between">
+                  <span className="text-rose-900 font-medium">{d.description}</span>
+                  <Badge variant="red" size="sm">
+                    Selisih: {d.diff > 0 ? `+${d.diff}` : d.diff}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </Card>
+
+      {/* KONTEN LAPORAN UTAMA */}
       {loading ? (
-        <div className="text-center py-16 text-gray-400 flex flex-col items-center justify-center gap-3">
-          <RefreshCw className="w-6 h-6 animate-spin text-emerald-600" />
-          <p className="text-sm font-medium">Memuat dan menghitung laporan transaksi...</p>
+        <div className="text-center py-16 text-gray-400 flex flex-col items-center justify-center gap-2">
+          <RefreshCw className="w-6 h-6 animate-spin text-emerald-600 mb-1" />
+          <span className="text-sm font-medium">Mengkalkulasi laporan keuangan...</span>
         </div>
       ) : (
         <div className="space-y-6">
-          {/* 1. KARTU UTAMA ARUS KAS */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {/* Pemasukan Kas */}
-            <Card className="border-emerald-100 bg-gradient-to-br from-emerald-50/50 to-white shadow-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-emerald-700">Kas Masuk (Diterima)</span>
-                <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
-                  <TrendingUp className="w-4 h-4" />
-                </div>
+          {/* 1. METRIK ARUS KAS BERSIH (SUMMARY CARDS) */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {/* Pemasukan Kas Riil */}
+            <Card className="p-4 bg-gradient-to-br from-emerald-50/70 to-white border-emerald-100 shadow-xs">
+              <div className="flex items-center justify-between text-emerald-800">
+                <span className="text-xs font-bold uppercase tracking-wider">Pemasukan Kas Riil</span>
+                <TrendingUp className="w-4 h-4 text-emerald-600" />
               </div>
-              <p className="text-2xl font-extrabold text-emerald-800 mt-2">
+              <p className="text-2xl font-black text-emerald-700 mt-2">
                 {formatRupiah(summary.totalPemasukanKas)}
               </p>
-              <p className="text-[11px] text-gray-500 mt-1">
-                {isStoreFilterActive
-                  ? `Uang fisik diterima dari ${selectedTokoObj?.namaToko}`
-                  : 'Uang fisik dari seluruh pembayaran toko mitra'}
-              </p>
+              <p className="text-[11px] text-gray-500 mt-1">Uang fisik tunai / transfer masuk</p>
             </Card>
 
-            {/* Total Pengeluaran */}
-            <Card className="border-red-100 bg-gradient-to-br from-red-50/50 to-white shadow-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-red-700">Total Pengeluaran</span>
-                <div className="w-8 h-8 rounded-lg bg-red-100 text-red-700 flex items-center justify-center">
-                  <TrendingDown className="w-4 h-4" />
-                </div>
+            {/* Pengeluaran Operasional */}
+            <Card className="p-4 bg-gradient-to-br from-rose-50/70 to-white border-rose-100 shadow-xs">
+              <div className="flex items-center justify-between text-rose-800">
+                <span className="text-xs font-bold uppercase tracking-wider">Pengeluaran Operasional</span>
+                <TrendingDown className="w-4 h-4 text-rose-600" />
               </div>
-              <p className="text-2xl font-extrabold text-red-700 mt-2">
+              <p className="text-2xl font-black text-rose-700 mt-2">
                 {formatRupiah(summary.totalPengeluaran)}
               </p>
               <p className="text-[11px] text-gray-500 mt-1">
-                {isStoreFilterActive
-                  ? 'Dikecualikan (Beban umum usaha, bukan toko)'
-                  : 'Biaya produksi, kemasan & bensin'}
+                {isStoreFilterActive ? 'Umum usaha (disaring keluar)' : 'Bahan baku, bensin, kemasan, dll'}
               </p>
             </Card>
 
             {/* Arus Kas Bersih */}
             <Card
-              className={`border shadow-xs ${summary.arusKasBersih >= 0
-                ? 'border-teal-100 bg-gradient-to-br from-teal-50/50 to-white'
-                : 'border-amber-100 bg-gradient-to-br from-amber-50/50 to-white'
+              className={`p-4 border shadow-xs ${summary.arusKasBersih >= 0
+                  ? 'bg-gradient-to-br from-emerald-50/70 to-white border-emerald-200'
+                  : 'bg-gradient-to-br from-rose-50/70 to-white border-rose-200'
                 }`}
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-gray-700">Arus Kas Bersih</span>
-                <div className="w-8 h-8 rounded-lg bg-gray-100 text-gray-700 flex items-center justify-center">
-                  <DollarSign className="w-4 h-4" />
-                </div>
+              <div className="flex items-center justify-between text-gray-800">
+                <span className="text-xs font-bold uppercase tracking-wider">Arus Kas Bersih</span>
+                <DollarSign className="w-4 h-4 text-gray-600" />
               </div>
               <p
-                className={`text-2xl font-extrabold mt-2 ${summary.arusKasBersih >= 0 ? 'text-teal-700' : 'text-amber-700'
+                className={`text-2xl font-black mt-2 ${summary.arusKasBersih >= 0 ? 'text-emerald-800' : 'text-rose-800'
                   }`}
               >
                 {formatRupiah(summary.arusKasBersih)}
               </p>
-              <p className="text-[11px] text-gray-500 mt-1">
-                {isStoreFilterActive
-                  ? 'Kas bersih yang disetorkan toko ini'
-                  : 'Selisih kas masuk − total pengeluaran'}
-              </p>
+              <p className="text-[11px] text-gray-500 mt-1">Pemasukan kas dikurangi pengeluaran</p>
             </Card>
           </div>
 
-          {/* 2. REKONSILIASI PIUTANG & HAK TAGIH */}
-          <Card className="space-y-4 shadow-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 pb-3">
-              <div>
-                <h2 className="text-base font-bold text-gray-900">
-                  Rekonsiliasi Piutang & Hak Tagih ({formatPeriodTitle()})
-                </h2>
-                <p className="text-xs text-gray-500">
-                  Perbandingan antara nilai hak tagih produk laku dengan kas yang benar-benar diterima.
-                </p>
-              </div>
-              {isStoreFilterActive && (
-                <Badge variant="blue" size="sm">
-                  {selectedTokoObj?.namaToko}
-                </Badge>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-              <div className="p-3.5 bg-gray-50 rounded-2xl border border-gray-100">
-                <p className="text-xs text-gray-500 font-medium">Nilai Seharusnya Diterima</p>
-                <p className="text-xl font-bold text-gray-900 mt-1">
-                  {formatRupiah(summary.totalNilaiSeharusnya)}
-                </p>
-                <p className="text-[10px] text-gray-400 mt-1">
-                  Total produk laku (konsinyasi) & titip bayar di awal
-                </p>
-              </div>
-
-              <div className="p-3.5 bg-emerald-50/70 rounded-2xl border border-emerald-100">
-                <p className="text-xs text-emerald-800 font-medium">Uang Tunai Benar-Benar Diterima</p>
-                <p className="text-xl font-bold text-emerald-700 mt-1">
-                  {formatRupiah(summary.totalUangDiterima)}
-                </p>
-                <p className="text-[10px] text-emerald-600 mt-1">Kas yang sudah disetorkan ke tangan owner</p>
-              </div>
-
-              <div className="p-3.5 bg-amber-50/70 rounded-2xl border border-amber-100">
-                <p className="text-xs text-amber-800 font-medium">Piutang Terbentuk di Periode Ini</p>
-                <p className="text-xl font-bold text-amber-700 mt-1">
-                  {formatRupiah(summary.piutangTerbentuk)}
-                </p>
-                <p className="text-[10px] text-amber-600 mt-1">Nilai seharusnya − uang diterima periode ini</p>
-              </div>
-            </div>
-
-            {/* Total Piutang Aktif Kumulatif */}
-            <div className="pt-3 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="text-xs text-gray-600">
-                <span className="font-bold">
-                  {isStoreFilterActive
-                    ? `Total Tagihan Terbuka Aktif (${selectedTokoObj?.namaToko}):`
-                    : 'Total Tagihan Terbuka (Seluruh Toko Mitra Saat Ini):'}
-                </span>{' '}
-                Akumulasi saldo piutang berjalan yang belum dibayar.
-              </div>
-              <span className="text-lg font-extrabold text-amber-800 bg-amber-50 px-3.5 py-1.5 rounded-xl border border-amber-200">
-                {formatRupiah(totalPiutangAktif)}
-              </span>
-            </div>
-          </Card>
-
-          {/* 3. PRODUK TERLARIS & ANALITIK PENJUALAN SNACK */}
-          <Card className="space-y-4 shadow-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
-                  <ShoppingBag className="w-4 h-4" />
-                </div>
+          {/* 2. REKONSILIASI PIUTANG TOKO & ESTIMASI OMZET */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Card className="p-4 bg-white border-gray-200 shadow-xs">
+              <div className="flex items-center justify-between">
                 <div>
-                  <h2 className="text-base font-bold text-gray-900">
-                    Produk Terlaris & Penjualan Snack
-                  </h2>
-                  <p className="text-xs text-gray-500">
-                    Akumulasi varian snack yang terjual pada {formatPeriodTitle()} (Konsinyasi laku + Bayar awal).
+                  <span className="text-xs font-bold text-gray-500 uppercase tracking-wider block">
+                    Hak Tagih Terbentuk (Periode Ini)
+                  </span>
+                  <p className="text-xl font-black text-gray-900 mt-1">
+                    {formatRupiah(summary.totalNilaiSeharusnya)}
+                  </p>
+                  <p className="text-[11px] text-gray-400 mt-0.5">
+                    Omzet hak tagih dari snack terjual/dititipkan di periode ini
                   </p>
                 </div>
+                <div className="p-2.5 bg-gray-50 rounded-xl text-gray-600">
+                  <ShoppingBag className="w-5 h-5" />
+                </div>
               </div>
-              <div className="flex items-center gap-2 self-start sm:self-auto">
-                <Badge variant="green" size="sm">
-                  Total Terjual: {summary.totalQtyTerjual} bungkus
-                </Badge>
+            </Card>
+
+            <Card className="p-4 bg-white border-gray-200 shadow-xs">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-xs font-bold text-gray-500 uppercase tracking-wider block">
+                    {isStoreFilterActive
+                      ? `Piutang Terbuka (${selectedTokoObj?.namaToko})`
+                      : 'Total Piutang Belum Lunas (Seluruh Toko)'}
+                  </span>
+                  <p className="text-xl font-black text-amber-700 mt-1">
+                    {formatRupiah(totalPiutangAktif)}
+                  </p>
+                  <p className="text-[11px] text-gray-400 mt-0.5">
+                    Saldo uang yang masih harus ditagih dari toko mitra
+                  </p>
+                </div>
+                <div className="p-2.5 bg-amber-50 rounded-xl text-amber-700">
+                  <Building className="w-5 h-5" />
+                </div>
               </div>
+            </Card>
+          </div>
+
+          {/* 3A. ANALITIK PRODUK TERLARIS */}
+          <Card className="space-y-3 shadow-xs">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
+              <div className="flex items-center gap-2">
+                <ShoppingBag className="w-4 h-4 text-emerald-700" />
+                <h2 className="text-base font-bold text-gray-900">
+                  Penjualan Varian Snack Terlaris
+                </h2>
+              </div>
+              <Badge variant="blue" size="sm">
+                Total: {summary.totalQtyTerjual} Bungkus Terjual
+              </Badge>
             </div>
 
             {summary.produkTerjual.length === 0 ? (
-              <div className="py-8 text-center text-xs text-gray-400">
-                Belum ada transaksi penjualan yang tercatat pada periode ini.
-              </div>
+              <p className="text-xs text-gray-400 py-6 text-center">
+                Belum ada transaksi penjualan atau penitipan lunas pada periode ini.
+              </p>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
+                <table className="w-full text-xs text-left">
                   <thead>
-                    <tr className="border-b border-gray-100 text-gray-400 text-[11px] uppercase tracking-wider">
-                      <th className="py-2.5 pl-2 font-semibold w-12 text-center">Rank</th>
-                      <th className="py-2.5 font-semibold">Nama Varian Snack</th>
-                      <th className="py-2.5 font-semibold text-right">Bungkus Terjual</th>
-                      <th className="py-2.5 font-semibold text-right pr-2">Total Omzet</th>
+                    <tr className="border-b border-gray-100 text-[11px] font-bold text-gray-400 uppercase tracking-wider">
+                      <th className="pb-2">Peringkat & Varian Snack</th>
+                      <th className="pb-2 text-right">Kuantitas Terjual</th>
+                      <th className="pb-2 text-right pr-2">Total Omzet</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-100">
+                  <tbody className="divide-y divide-gray-50">
                     {summary.produkTerjual.map((item, idx) => (
                       <tr key={item.namaItem} className="hover:bg-gray-50/70 transition-colors">
-                        <td className="py-3 text-center">
-                          {idx === 0 ? (
-                            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-100 text-amber-800 font-bold text-xs">
-                              1
-                            </span>
-                          ) : idx === 1 ? (
-                            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-200 text-slate-700 font-bold text-xs">
-                              2
-                            </span>
-                          ) : idx === 2 ? (
-                            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-700/20 text-amber-900 font-bold text-xs">
-                              3
-                            </span>
-                          ) : (
-                            <span className="text-gray-400 font-medium">{idx + 1}</span>
-                          )}
-                        </td>
                         <td className="py-3 font-semibold text-gray-900">
                           <div className="flex items-center gap-2">
+                            <span
+                              className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-extrabold ${idx === 0
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : idx === 1
+                                    ? 'bg-gray-200 text-gray-700'
+                                    : idx === 2
+                                      ? 'bg-orange-100 text-orange-800'
+                                      : 'bg-gray-100 text-gray-500'
+                                }`}
+                            >
+                              {idx + 1}
+                            </span>
                             <span>{item.namaItem}</span>
                             {idx === 0 && (
                               <Badge variant="yellow" size="sm">
@@ -513,6 +654,110 @@ export default function LaporanPage() {
                       </tr>
                     ))}
                   </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+
+          {/* 3B. TABEL REKONSILIASI TAGIHAN TOKO MITRA (FR-62) */}
+          <Card className="space-y-3 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-gray-100 pb-2.5 gap-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Store className="w-4 h-4 text-emerald-700" />
+                  <h2 className="text-base font-bold text-gray-900">
+                    Rekonsiliasi Piutang & Tagihan Toko Mitra (FR-62)
+                  </h2>
+                </div>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Perbandingan nilai hak tagih terbentuk vs kas diterima pada periode ini, serta sisa saldo tagihan terbuka saat ini.
+                </p>
+              </div>
+
+              <Badge variant={totalPiutangTerbukaDisplayed > 0 ? 'yellow' : 'green'} size="sm">
+                Total Piutang: {formatRupiah(totalPiutangTerbukaDisplayed)}
+              </Badge>
+            </div>
+
+            {displayedMitraRekon.length === 0 ? (
+              <p className="text-xs text-gray-400 py-6 text-center">
+                Tidak ada data mitra toko yang sesuai.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead>
+                    <tr className="border-b border-gray-100 text-[11px] font-bold text-gray-400 uppercase tracking-wider">
+                      <th className="pb-2">Toko Mitra</th>
+                      <th className="pb-2">Model Bayar</th>
+                      <th className="pb-2 text-right">Hak Tagih Periode Ini</th>
+                      <th className="pb-2 text-right">Kas Masuk Periode Ini</th>
+                      <th className="pb-2 text-right">Sisa Tagihan Terbuka</th>
+                      <th className="pb-2 text-right print:hidden">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-50">
+                    {displayedMitraRekon.map(
+                      ({ toko, hakTagihPeriode, kasMasukPeriode, tagihanTerbukaSaatIni }) => (
+                        <tr key={toko.id} className="hover:bg-gray-50/70 transition-colors">
+                          <td className="py-2.5 font-bold text-gray-900">
+                            <div>{toko.namaToko}</div>
+                            <div className="text-[10px] text-gray-400 font-normal">
+                              {toko.alamat || '-'}
+                            </div>
+                          </td>
+                          <td className="py-2.5">
+                            <Badge
+                              variant={toko.modelBayarBawaan === 'bayar_di_awal' ? 'blue' : 'gray'}
+                              size="sm"
+                            >
+                              {toko.modelBayarBawaan === 'bayar_di_awal' ? 'Bayar di Awal' : 'Sesuai Laku'}
+                            </Badge>
+                          </td>
+                          <td className="py-2.5 text-right font-semibold text-gray-800">
+                            {formatRupiah(hakTagihPeriode)}
+                          </td>
+                          <td className="py-2.5 text-right font-semibold text-emerald-700">
+                            {formatRupiah(kasMasukPeriode)}
+                          </td>
+                          <td className="py-2.5 text-right">
+                            <span
+                              className={`font-extrabold ${tagihanTerbukaSaatIni > 0 ? 'text-amber-700' : 'text-gray-500'
+                                }`}
+                            >
+                              {formatRupiah(tagihanTerbukaSaatIni)}
+                            </span>
+                          </td>
+                          <td className="py-2.5 text-right print:hidden">
+                            <Link
+                              href={`/mitra/${toko.id}`}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                            >
+                              <span>Detail</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </Link>
+                          </td>
+                        </tr>
+                      )
+                    )}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-gray-200 font-bold bg-gray-50/50">
+                      <td className="py-2.5 font-bold text-gray-900" colSpan={2}>
+                        Total ({displayedMitraRekon.length} Toko)
+                      </td>
+                      <td className="py-2.5 text-right font-black text-gray-900">
+                        {formatRupiah(totalHakTagihDisplayed)}
+                      </td>
+                      <td className="py-2.5 text-right font-black text-emerald-800">
+                        {formatRupiah(totalKasMasukDisplayed)}
+                      </td>
+                      <td className="py-2.5 text-right font-black text-amber-800">
+                        {formatRupiah(totalPiutangTerbukaDisplayed)}
+                      </td>
+                      <td className="print:hidden"></td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             )}
@@ -625,8 +870,8 @@ export default function LaporanPage() {
                   <div
                     key={idx}
                     className={`p-3.5 rounded-2xl border transition-all ${alert.status === 'expired'
-                      ? 'border-rose-200 bg-rose-50/60 shadow-xs'
-                      : 'border-amber-200 bg-amber-50/60 shadow-xs'
+                        ? 'border-rose-200 bg-rose-50/60 shadow-xs'
+                        : 'border-amber-200 bg-amber-50/60 shadow-xs'
                       }`}
                   >
                     <div className="flex items-start justify-between gap-2">
