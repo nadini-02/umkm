@@ -1,13 +1,11 @@
 'use client';
 
 import React, { useState } from 'react';
-import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/firebase/auth-context';
 import { Store, Lock, Mail, AlertCircle, ArrowRight, Eye, EyeOff, X, KeyRound } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 
 export default function LoginPage() {
-  const router = useRouter();
   const { login, isMock } = useAuth();
   const demoEmail = process.env.NEXT_PUBLIC_OWNER_EMAIL || 'admin123@gmail.com';
   const demoPassword = process.env.NEXT_PUBLIC_OWNER_PASSWORD || 'password123';
@@ -43,7 +41,6 @@ export default function LoginPage() {
 
     try {
       await login(trimmedEmail, password);
-      router.push('/');
     } catch (err: unknown) {
       const errObj = typeof err === 'object' && err !== null ? (err as { code?: string; message?: string }) : null;
       const code = errObj?.code || '';

@@ -201,9 +201,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Tetapkan browserSessionPersistence sebelum login agar token tidak disimpan di local disk
       await setPersistence(auth, browserSessionPersistence);
       try {
-        await signInWithEmailAndPassword(auth, email, pass);
-        // Simpan waktu kadaluarsa 10 jam di sessionStorage
+        // Simpan sebelum sign-in agar listener auth tidak menganggap sesi baru kedaluwarsa.
         sessionStorage.setItem(SESSION_EXPIRY_KEY, String(expiresAt));
+        await signInWithEmailAndPassword(auth, email, pass);
         purgeLegacyLocalStorage();
       } catch (error) {
         sessionStorage.removeItem(SESSION_EXPIRY_KEY);
