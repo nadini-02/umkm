@@ -31,6 +31,13 @@ function setLS<T>(key: string, data: T[]): void {
   localStorage.setItem(key, JSON.stringify(data));
 }
 
+let idSequence = 0;
+function createUniqueId(prefix: string): string {
+  idSequence = (idSequence + 1) % 10000;
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
+  return `${prefix}-${Date.now()}-${String(idSequence).padStart(4, '0')}-${rand}`;
+}
+
 // ---------------- PRODUKSI TRANSACTION ----------------
 export interface ProduksiParams {
   batch: BatchProduksi;
@@ -42,7 +49,7 @@ export async function executeProduksi(params: {
 }): Promise<void> {
   const { batch, catatan } = params;
   const wib = getWibKeys(batch.tglProduksi);
-  const eventId = `EVT-PROD-${Date.now()}`;
+  const eventId = createUniqueId('EVT-PROD');
 
   const kejadian: Kejadian = {
     id: eventId,
@@ -196,7 +203,19 @@ export async function executeTitip(params: TitipParams): Promise<void> {
   }
 
   const wib = getWibKeys(tanggalWib);
-  const eventId = `EVT-TITIP-${Date.now()}`;
+  const eventId = createUniqueId('EVT-TITIP');
+
+  // Agregasi kuantitas per batchId agar validasi & mutasi stok tidak mengalami lost update jika ada batchId duplikat
+  const aggregatedStockMap = new Map<string, TitipItemParam>();
+  for (const it of items) {
+    const existing = aggregatedStockMap.get(it.batchId);
+    if (existing) {
+      existing.qty += it.qty;
+    } else {
+      aggregatedStockMap.set(it.batchId, { ...it });
+    }
+  }
+  const aggregatedStockItems = Array.from(aggregatedStockMap.values());
 
   const baris = items.map((it) => ({
     batchId: it.batchId,
@@ -231,12 +250,12 @@ export async function executeTitip(params: TitipParams): Promise<void> {
   if (isMockFirebase) {
     const stoks = getLS<SaldoStok>(LS_KEYS.saldoStok);
 
-    // 1. Validasi semua stok gudang
-    for (const it of items) {
+    // 1. Validasi semua stok gudang (menggunakan item teragregasi per batchId)
+    for (const it of aggregatedStockItems) {
       const saldoGudangId = `${it.batchId}_gudang`;
       const stokGudang = stoks.find((s) => s.id === saldoGudangId);
       if (!stokGudang || stokGudang.jumlah < it.qty) {
-        const itemInfo = items.length > 1 ? ` untuk ${it.namaItem}` : '';
+        const itemInfo = aggregatedStockItems.length > 1 ? ` untuk ${it.namaItem}` : '';
         throw new Error(
           `Stok gudang${itemInfo} tidak mencukupi! Tersedia: ${stokGudang?.jumlah || 0}, Diminta: ${it.qty}`
         );
@@ -244,7 +263,7 @@ export async function executeTitip(params: TitipParams): Promise<void> {
     }
 
     // 2. Mutasi stok gudang & toko
-    for (const it of items) {
+    for (const it of aggregatedStockItems) {
       const saldoGudangId = `${it.batchId}_gudang`;
       const saldoTokoId = `${it.batchId}_${tokoId}`;
 
@@ -309,8 +328,8 @@ export async function executeTitip(params: TitipParams): Promise<void> {
     const evtRef = doc(db, 'kejadian', eventId);
 
     // 1. ALL READS FIRST
-    const gudangRefs = items.map((it) => doc(db, 'saldo_stok', `${it.batchId}_gudang`));
-    const tokoRefs = items.map((it) => doc(db, 'saldo_stok', `${it.batchId}_${tokoId}`));
+    const gudangRefs = aggregatedStockItems.map((it) => doc(db, 'saldo_stok', `${it.batchId}_gudang`));
+    const tokoRefs = aggregatedStockItems.map((it) => doc(db, 'saldo_stok', `${it.batchId}_${tokoId}`));
 
     const [gudangDocs, tokoDocs, tagihanDoc] = await Promise.all([
       Promise.all(gudangRefs.map((ref) => txn.get(ref))),
@@ -318,13 +337,13 @@ export async function executeTitip(params: TitipParams): Promise<void> {
       modelBayar === 'bayar_di_awal' ? txn.get(tagihanRef) : Promise.resolve(null),
     ]);
 
-    // Validasi stok gudang untuk seluruh item
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
+    // Validasi stok gudang untuk seluruh item teragregasi
+    for (let i = 0; i < aggregatedStockItems.length; i++) {
+      const it = aggregatedStockItems[i];
       const gDoc = gudangDocs[i];
       const sedia = gDoc.exists() ? (gDoc.data()?.jumlah || 0) : 0;
       if (!gDoc.exists() || sedia < it.qty) {
-        const itemInfo = items.length > 1 ? ` untuk ${it.namaItem}` : '';
+        const itemInfo = aggregatedStockItems.length > 1 ? ` untuk ${it.namaItem}` : '';
         throw new Error(
           `Stok gudang${itemInfo} tidak mencukupi! Tersedia: ${sedia}, Diminta: ${it.qty}`
         );
@@ -332,8 +351,8 @@ export async function executeTitip(params: TitipParams): Promise<void> {
     }
 
     // 2. ALL WRITES AFTER
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
+    for (let i = 0; i < aggregatedStockItems.length; i++) {
+      const it = aggregatedStockItems[i];
       const gDoc = gudangDocs[i];
       const tDoc = tokoDocs[i];
       const gRef = gudangRefs[i];
@@ -438,7 +457,7 @@ export async function executeHitungUlang(params: HitungUlangParams): Promise<voi
   }
 
   const wib = getWibKeys(tanggalWib);
-  const eventId = `EVT-HITUNG-${Date.now()}`;
+  const eventId = createUniqueId('EVT-HITUNG');
   const saldoTokoId = `${batchId}_${tokoId}`;
   const saldoGudangId = `${batchId}_gudang`;
 
@@ -656,8 +675,12 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
     throw new Error('Jumlah tarik dan ganti harus lebih dari 0!');
   }
 
+  if (batchLamaId === batchBaruId) {
+    throw new Error('Batch pengganti harus berbeda dari batch lama yang ditarik!');
+  }
+
   const wib = getWibKeys(tanggalWib);
-  const eventId = `EVT-TARIKGANTI-${Date.now()}`;
+  const eventId = createUniqueId('EVT-TARIKGANTI');
   const saldoTokoLamaId = `${batchLamaId}_${tokoId}`;
   const saldoGudangLamaId = `${batchLamaId}_gudang`;
   const saldoGudangBaruId = `${batchBaruId}_gudang`;
@@ -884,7 +907,7 @@ export async function executePembayaran(params: PembayaranParams): Promise<void>
   }
 
   const wib = getWibKeys(tanggalWib);
-  const eventId = `EVT-BAYAR-${Date.now()}`;
+  const eventId = createUniqueId('EVT-BAYAR');
 
   const kejadian: Kejadian = {
     id: eventId,
@@ -976,8 +999,8 @@ export async function executePengeluaran(params: PengeluaranParams): Promise<voi
   }
 
   const wib = getWibKeys(tanggalWib);
-  const id = `EXP-${Date.now()}`;
-  const eventId = `EVT-EXP-${Date.now()}`;
+  const id = createUniqueId('EXP');
+  const eventId = createUniqueId('EVT-EXP');
   const safeCatatan = (catatan || '').trim();
 
   const pengeluaran: Pengeluaran = {

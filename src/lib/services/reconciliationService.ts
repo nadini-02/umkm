@@ -130,7 +130,7 @@ export function verifyDataIntegrity(
   const allTokoIds = new Set([...calculatedTagihan.keys(), ...saldoTagihanList.map((t) => t.tokoId)]);
   for (const tokoId of allTokoIds) {
     const calc = calculatedTagihan.get(tokoId) || { seharusnya: 0, diterima: 0 };
-    const expectedTagihanTerbuka = Math.max(0, calc.seharusnya - calc.diterima);
+    const expectedTagihanTerbuka = calc.seharusnya - calc.diterima;
     const actualItem = saldoTagihanList.find((t) => t.tokoId === tokoId);
     const actualTagihanTerbuka = actualItem ? actualItem.tagihanTerbuka : 0;
     const actualSeharusnya = actualItem ? actualItem.totalNilaiSeharusnya : 0;
