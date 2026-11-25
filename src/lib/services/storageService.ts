@@ -4,12 +4,9 @@ import {
   getDocs,
   getDoc,
   setDoc,
-  updateDoc,
-  deleteDoc,
   query,
   where,
   orderBy,
-  runTransaction,
 } from 'firebase/firestore';
 import { db, isMockFirebase } from '../firebase/config';
 import { sanitizePayload } from '../utils/firestore';

@@ -295,7 +295,7 @@ export async function executeTitip(params: TitipParams): Promise<void> {
     // 3. Update Saldo Tagihan jika bayar di awal
     if (modelBayar === 'bayar_di_awal') {
       const tagihans = getLS<SaldoTagihan>(LS_KEYS.saldoTagihan);
-      let tagihan = tagihans.find((t) => t.tokoId === tokoId);
+      const tagihan = tagihans.find((t) => t.tokoId === tokoId);
       if (tagihan) {
         tagihan.totalNilaiSeharusnya += nilaiSeharusnya;
         tagihan.totalUangDiterima += uangDiterima;
@@ -513,7 +513,7 @@ export async function executeHitungUlang(params: HitungUlangParams): Promise<voi
 
     // Jika sisa kembali ke gudang
     if (statusSisa === 'kembali_ke_gudang' && qtySisa > 0) {
-      let stokGudang = stoks.find((s) => s.id === saldoGudangId);
+      const stokGudang = stoks.find((s) => s.id === saldoGudangId);
       if (stokGudang) {
         stokGudang.jumlah += qtySisa;
         stokGudang.updatedAt = Date.now();
@@ -535,7 +535,7 @@ export async function executeHitungUlang(params: HitungUlangParams): Promise<voi
 
     // Update Saldo Tagihan (membentuk piutang hanya dari barang yang laku)
     const tagihans = getLS<SaldoTagihan>(LS_KEYS.saldoTagihan);
-    let tagihan = tagihans.find((t) => t.tokoId === tokoId);
+    const tagihan = tagihans.find((t) => t.tokoId === tokoId);
     if (tagihan) {
       tagihan.totalNilaiSeharusnya += nilaiSeharusnya;
       tagihan.tagihanTerbuka = tagihan.totalNilaiSeharusnya - tagihan.totalUangDiterima;
@@ -755,7 +755,7 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
 
     // 4. Jika lama kembali ke gudang
     if (statusSisa === 'kembali_ke_gudang') {
-      let stokGudangLama = stoks.find((s) => s.id === saldoGudangLamaId);
+      const stokGudangLama = stoks.find((s) => s.id === saldoGudangLamaId);
       if (stokGudangLama) {
         stokGudangLama.jumlah += qtyTarik;
         stokGudangLama.updatedAt = Date.now();
@@ -779,7 +779,7 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
     stokGudangBaru.updatedAt = Date.now();
 
     // 6. Tambah stok baru di toko
-    let stokTokoBaru = stoks.find((s) => s.id === saldoTokoBaruId);
+    const stokTokoBaru = stoks.find((s) => s.id === saldoTokoBaruId);
     if (stokTokoBaru) {
       stokTokoBaru.jumlah += qtyGanti;
       stokTokoBaru.updatedAt = Date.now();
@@ -926,7 +926,7 @@ export async function executePembayaran(params: PembayaranParams): Promise<void>
 
   if (isMockFirebase) {
     const tagihans = getLS<SaldoTagihan>(LS_KEYS.saldoTagihan);
-    let tagihan = tagihans.find((t) => t.tokoId === tokoId);
+    const tagihan = tagihans.find((t) => t.tokoId === tokoId);
     if (tagihan) {
       tagihan.totalUangDiterima += nominalBayar;
       tagihan.tagihanTerbuka = tagihan.totalNilaiSeharusnya - tagihan.totalUangDiterima;

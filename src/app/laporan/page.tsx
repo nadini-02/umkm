@@ -25,8 +25,6 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import {
-  FileBarChart,
-  Calendar,
   TrendingUp,
   TrendingDown,
   DollarSign,
@@ -65,24 +63,26 @@ export default function LaporanPage() {
   const [dateValue, setDateValue] = useState(now.format('YYYY-MM'));
   const [selectedTokoId, setSelectedTokoId] = useState<string>('all');
 
+  const fetchAllData = async () => {
+    const [k, s, t, m] = await Promise.all([
+      getKejadianList(),
+      getSaldoStokList(),
+      getSaldoTagihanList(),
+      getMitraList(),
+    ]);
+    return { k, s, t, m, rep: verifyDataIntegrity(k, s, t) };
+  };
+
   const loadData = async (isManualRefresh = false) => {
     if (isManualRefresh) setRefreshing(true);
     else setLoading(true);
 
     try {
-      const [k, s, t, m] = await Promise.all([
-        getKejadianList(),
-        getSaldoStokList(),
-        getSaldoTagihanList(),
-        getMitraList(),
-      ]);
+      const { k, s, t, m, rep } = await fetchAllData();
       setKejadianList(k);
       setSaldoStokList(s);
       setTagihanList(t);
       setMitraList(m);
-
-      // Jalankan audit integritas buku kas & stok otomatis
-      const rep = verifyDataIntegrity(k, s, t);
       setAuditReport(rep);
       setLastAuditedTime(getWibDate().format('HH:mm:ss [WIB]'));
     } finally {
@@ -92,7 +92,24 @@ export default function LaporanPage() {
   };
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    (async () => {
+      try {
+        const { k, s, t, m, rep } = await fetchAllData();
+        if (!active) return;
+        setKejadianList(k);
+        setSaldoStokList(s);
+        setTagihanList(t);
+        setMitraList(m);
+        setAuditReport(rep);
+        setLastAuditedTime(getWibDate().format('HH:mm:ss [WIB]'));
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Update default dateValue saat periodType berganti
@@ -721,12 +738,19 @@ export default function LaporanPage() {
                             {formatRupiah(kasMasukPeriode)}
                           </td>
                           <td className="py-2.5 text-right">
-                            <span
-                              className={`font-extrabold ${tagihanTerbukaSaatIni > 0 ? 'text-amber-700' : 'text-gray-500'
+                            {tagihanTerbukaSaatIni < 0 ? (
+                              <span className="font-extrabold text-emerald-700">
+                                Saldo Lebih {formatRupiah(Math.abs(tagihanTerbukaSaatIni))}
+                              </span>
+                            ) : (
+                              <span
+                                className={`font-extrabold ${
+                                  tagihanTerbukaSaatIni > 0 ? 'text-amber-700' : 'text-gray-500'
                                 }`}
-                            >
-                              {formatRupiah(tagihanTerbukaSaatIni)}
-                            </span>
+                              >
+                                {formatRupiah(tagihanTerbukaSaatIni)}
+                              </span>
+                            )}
                           </td>
                           <td className="py-2.5 text-right print:hidden">
                             <Link

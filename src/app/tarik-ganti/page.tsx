@@ -60,49 +60,14 @@ function TarikGantiForm() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      const [m, s, v] = await Promise.all([
-        getMitraList(),
-        getSaldoStokList(),
-        getVarianList(),
-      ]);
-      const activeMitra = m.filter((item) => item.aktif);
-      setMitraList(activeMitra);
-      setAllSaldoStok(s);
-      setVarianList(v);
-
-      if (preselectedTokoId) {
-        setTokoId(preselectedTokoId);
-      } else if (activeMitra.length > 0) {
-        setTokoId(activeMitra[0].id);
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadData();
-  }, [preselectedTokoId]);
-
-  // Stok di toko terpilih (untuk ditarik)
-  const stokDiToko = allSaldoStok.filter((s) => s.lokasiId === tokoId && s.jumlah > 0);
-  // Stok di gudang (untuk barang pengganti)
-  const stokDiGudang = allSaldoStok.filter((s) => s.lokasiId === 'gudang' && s.jumlah > 0);
-
-  // Sinkronisasi pilihan batch lama saat toko berubah
-  useEffect(() => {
-    if (stokDiToko.length > 0) {
-      // Prioritaskan batch yang sudah kadaluarsa atau segera kadaluarsa
-      const expiredFirst = [...stokDiToko].sort((a, b) => {
-        const diffA = getDaysUntilExpiry(a.tglKadaluarsa);
-        const diffB = getDaysUntilExpiry(b.tglKadaluarsa);
-        return diffA - diffB;
-      });
-      setBatchLamaId(expiredFirst[0].batchId);
+  const pickDefaultBatchLama = (stoks: SaldoStok[], targetTokoId: string) => {
+    const tokoStoks = stoks.filter((s) => s.lokasiId === targetTokoId && s.jumlah > 0);
+    if (tokoStoks.length > 0) {
+      const expiredFirst = [...tokoStoks].sort(
+        (a, b) => getDaysUntilExpiry(a.tglKadaluarsa) - getDaysUntilExpiry(b.tglKadaluarsa)
+      );
       const defaultQty = Math.min(expiredFirst[0].jumlah, 5);
+      setBatchLamaId(expiredFirst[0].batchId);
       setQtyTarik(String(defaultQty));
       setQtyGanti(String(defaultQty));
     } else {
@@ -110,16 +75,74 @@ function TarikGantiForm() {
       setQtyTarik('0');
       setQtyGanti('0');
     }
-  }, [tokoId, allSaldoStok]);
+  };
 
-  // Sinkronisasi pilihan batch baru saat stok gudang berubah
-  useEffect(() => {
-    if (stokDiGudang.length > 0) {
-      setBatchBaruId(stokDiGudang[0].batchId);
+  const applyFetchedData = (
+    activeMitra: Mitra[],
+    s: SaldoStok[],
+    v: VarianKemasan[],
+    initialTokoId: string
+  ) => {
+    setMitraList(activeMitra);
+    setAllSaldoStok(s);
+    setVarianList(v);
+    if (initialTokoId) {
+      setTokoId(initialTokoId);
+      pickDefaultBatchLama(s, initialTokoId);
     } else {
-      setBatchBaruId('');
+      pickDefaultBatchLama(s, '');
     }
-  }, [allSaldoStok]);
+    const gudangStoks = s.filter((item) => item.lokasiId === 'gudang' && item.jumlah > 0);
+    setBatchBaruId(gudangStoks.length > 0 ? gudangStoks[0].batchId : '');
+  };
+
+  const fetchTarikGantiData = async () => {
+    const [m, s, v] = await Promise.all([
+      getMitraList(),
+      getSaldoStokList(),
+      getVarianList(),
+    ]);
+    const activeMitra = m.filter((item) => item.aktif);
+    const initialTokoId = preselectedTokoId || (activeMitra.length > 0 ? activeMitra[0].id : '');
+    return { activeMitra, s, v, initialTokoId };
+  };
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const { activeMitra, s, v, initialTokoId } = await fetchTarikGantiData();
+      applyFetchedData(activeMitra, s, v, initialTokoId);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const { activeMitra, s, v, initialTokoId } = await fetchTarikGantiData();
+        if (!active) return;
+        applyFetchedData(activeMitra, s, v, initialTokoId);
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preselectedTokoId]);
+
+  const handleTokoChange = (newTokoId: string) => {
+    setTokoId(newTokoId);
+    pickDefaultBatchLama(allSaldoStok, newTokoId);
+  };
+
+  // Stok di toko terpilih (untuk ditarik)
+  const stokDiToko = allSaldoStok.filter((s) => s.lokasiId === tokoId && s.jumlah > 0);
+  // Stok di gudang (untuk barang pengganti)
+  const stokDiGudang = allSaldoStok.filter((s) => s.lokasiId === 'gudang' && s.jumlah > 0);
 
   const selectedToko = mitraList.find((m) => m.id === tokoId);
   const selectedItemLama = stokDiToko.find((s) => s.batchId === batchLamaId);
@@ -322,12 +345,12 @@ function TarikGantiForm() {
           <Store className="w-5 h-5 text-gray-400 absolute left-3.5 top-3.5" />
           <select
             value={tokoId}
-            onChange={(e) => setTokoId(e.target.value)}
+            onChange={(e) => handleTokoChange(e.target.value)}
             className="w-full pl-11 pr-4 py-3 bg-white border border-gray-300 rounded-xl text-base font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
           >
             {mitraList.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.namaToko} {m.alamat ? `— ${m.alamat}` : ''}
+                {m.namaToko} {m.alamat ? `- ${m.alamat}` : ''}
               </option>
             ))}
           </select>
@@ -413,7 +436,7 @@ function TarikGantiForm() {
                   return (
                     <option key={s.batchId} value={s.batchId}>
                       {isExp ? '⚠️ [KADALUARSA] ' : isSoon ? '⏳ [SEGERA EXP] ' : ''}
-                      {s.namaItemSnapshot} ({s.batchId}) — Exp: {formatDateIndo(s.tglKadaluarsa)} — Ada: {s.jumlah} bks
+                      {s.namaItemSnapshot} ({s.batchId}) - Exp: {formatDateIndo(s.tglKadaluarsa)} - Ada: {s.jumlah} bks
                     </option>
                   );
                 })}
@@ -542,7 +565,7 @@ function TarikGantiForm() {
               >
                 {stokDiGudang.map((s) => (
                   <option key={s.batchId} value={s.batchId}>
-                    {s.namaItemSnapshot} ({s.batchId}) — Exp: {formatDateIndo(s.tglKadaluarsa)} — Ada: {s.jumlah} bks
+                    {s.namaItemSnapshot} ({s.batchId}) - Exp: {formatDateIndo(s.tglKadaluarsa)} - Ada: {s.jumlah} bks
                   </option>
                 ))}
               </select>

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatRupiah, parseRupiah } from '../src/lib/utils/currency';
-import { getDaysUntilExpiry, getExpiryStatus, getWibKeys } from '../src/lib/utils/date';
+import { getWibKeys } from '../src/lib/utils/date';
 import { sanitizePayload } from '../src/lib/utils/firestore';
 import { generateBatchId } from '../src/lib/services/batchGenerator';
 import {
@@ -24,6 +24,24 @@ import {
   SESSION_EXPIRY_KEY,
   MOCK_STORAGE_KEY,
 } from '../src/lib/firebase/auth-context';
+
+function setupMockLocalStorage(): Map<string, string> {
+  const store = new Map<string, string>();
+  const mockStorage: Storage = {
+    get length() {
+      return store.size;
+    },
+    clear: () => store.clear(),
+    getItem: (k: string) => store.get(k) ?? null,
+    key: (index: number) => Array.from(store.keys())[index] ?? null,
+    removeItem: (k: string) => store.delete(k),
+    setItem: (k: string, v: string) => store.set(k, v),
+  };
+  const target = globalThis as typeof globalThis & { window: unknown; localStorage: Storage };
+  target.window = globalThis;
+  target.localStorage = mockStorage;
+  return store;
+}
 
 test('Format Rupiah & Currency Parser', () => {
   assert.equal(formatRupiah(15000), 'Rp 15.000');
@@ -253,15 +271,7 @@ test('Kriteria Penerimaan 5: Deteksi Kadaluarsa & Alert Stok', () => {
 });
 
 test('Kriteria Penerimaan 5 & 6: Tolak stok negatif dan sinkronisasi saldo transaksi atomik', async () => {
-  const store = new Map<string, string>();
-  // Mock window and localStorage
-  (globalThis as any).window = globalThis;
-  (globalThis as any).localStorage = {
-    getItem: (k: string) => store.get(k) || null,
-    setItem: (k: string, v: string) => store.set(k, v),
-    removeItem: (k: string) => store.delete(k),
-    clear: () => store.clear(),
-  };
+  const store = setupMockLocalStorage();
 
   // 1. Produksi 10 bungkus
   await executeProduksi({
@@ -319,8 +329,9 @@ test('Kriteria Penerimaan 5 & 6: Tolak stok negatif dan sinkronisasi saldo trans
   assert.equal(stokToko?.jumlah, 6);
 
   // Verifikasi saldo tagihan
-  const tagihans = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
-  const tagihanToko = tagihans.find((t: any) => t.tokoId === 'TOKO-1');
+  const tagihans: SaldoTagihan[] = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
+  const tagihanToko = tagihans.find((t) => t.tokoId === 'TOKO-1');
+  assert.ok(tagihanToko);
   assert.equal(tagihanToko.totalNilaiSeharusnya, 90000);
   assert.equal(tagihanToko.totalUangDiterima, 40000);
   assert.equal(tagihanToko.tagihanTerbuka, 50000);
@@ -332,8 +343,9 @@ test('Kriteria Penerimaan 5 & 6: Tolak stok negatif dan sinkronisasi saldo trans
     nominalBayar: 50000,
   });
 
-  const tagihansAfter = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
-  const tagihanTokoAfter = tagihansAfter.find((t: any) => t.tokoId === 'TOKO-1');
+  const tagihansAfter: SaldoTagihan[] = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
+  const tagihanTokoAfter = tagihansAfter.find((t) => t.tokoId === 'TOKO-1');
+  assert.ok(tagihanTokoAfter);
   assert.equal(tagihanTokoAfter.totalUangDiterima, 90000);
   assert.equal(tagihanTokoAfter.tagihanTerbuka, 0); // LUNAS!
 
@@ -421,8 +433,9 @@ test('Kriteria Penerimaan 5 & 6: Tolak stok negatif dan sinkronisasi saldo trans
   assert.equal(stokTokoBaru?.jumlah, 4); // 4 batch baru tiba di toko
 
   // Verifikasi aturan finansial PRD 5.2: Tidak ada perubahan saldo tagihan toko
-  const tagihanFinal = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
-  const tagihanTokoFinal = tagihanFinal.find((t: any) => t.tokoId === 'TOKO-1');
+  const tagihanFinal: SaldoTagihan[] = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
+  const tagihanTokoFinal = tagihanFinal.find((t) => t.tokoId === 'TOKO-1');
+  assert.ok(tagihanTokoFinal);
   assert.equal(tagihanTokoFinal.tagihanTerbuka, 0); // Tetap lunas, tidak ada tagihan baru
   assert.equal(tagihanTokoFinal.totalNilaiSeharusnya, 90000); // Nilai seharusnya tidak berubah
 
@@ -726,14 +739,7 @@ test('Tahap 5: Engine Laporan Finansial, Analitik Produk Terlaris, Filter Toko &
 });
 
 test('Multi-Batch Titip Barang Atomik: Pengurangan Stok Gudang & Penambahan Stok Toko', async () => {
-  const store = new Map<string, string>();
-  (globalThis as any).window = globalThis;
-  (globalThis as any).localStorage = {
-    getItem: (k: string) => store.get(k) || null,
-    setItem: (k: string, v: string) => store.set(k, v),
-    removeItem: (k: string) => store.delete(k),
-    clear: () => store.clear(),
-  };
+  const store = setupMockLocalStorage();
 
   // 1. Produksi Batch 1: 20 bungkus Kacang Tojin
   await executeProduksi({
@@ -841,8 +847,8 @@ test('Multi-Batch Titip Barang Atomik: Pengurangan Stok Gudang & Penambahan Stok
   assert.equal(t2?.jumlah, 12); // Masuk toko 12
 
   // 6. Verifikasi saldo tagihan toko
-  const tagihanList = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
-  const tagihanToko = tagihanList.find((t: any) => t.tokoId === 'TOKO-MULTI-1');
+  const tagihanList: SaldoTagihan[] = JSON.parse(store.get('wm_saldo_tagihan') || '[]');
+  const tagihanToko = tagihanList.find((t) => t.tokoId === 'TOKO-MULTI-1');
   assert.equal(tagihanToko?.totalNilaiSeharusnya, 355000);
   assert.equal(tagihanToko?.totalUangDiterima, 100000);
   assert.equal(tagihanToko?.tagihanTerbuka, 255000);
@@ -863,14 +869,7 @@ test('Multi-Batch Titip Barang Atomik: Pengurangan Stok Gudang & Penambahan Stok
 });
 
 test('PRD Kriteria 6: Audit Trail & Integritas Data (Rekonsiliasi Saldo vs Catatan Kejadian)', async () => {
-  const store = new Map<string, string>();
-  (globalThis as any).window = globalThis;
-  (globalThis as any).localStorage = {
-    getItem: (k: string) => store.get(k) || null,
-    setItem: (k: string, v: string) => store.set(k, v),
-    removeItem: (k: string) => store.delete(k),
-    clear: () => store.clear(),
-  };
+  const store = setupMockLocalStorage();
 
   // 1. Produksi Batch A & B
   await executeProduksi({
@@ -1094,7 +1093,7 @@ test('Session Expiry & Lifecycle (Batas Maksimal 10 Jam & Pembersihan Saat Brows
   const sessionStorageMock = new Map<string, string>();
 
   // Fungsi validasi sesi sesuai implementasi auth-context
-  function validateSession(nowMs: number): { isValid: boolean; user: any | null } {
+  function validateSession(nowMs: number): { isValid: boolean; user: { email: string; uid: string } | null } {
     const rawExpiry = sessionStorageMock.get(SESSION_EXPIRY_KEY);
     const expiresAt = rawExpiry ? Number(rawExpiry) : null;
     const storedUser = sessionStorageMock.get(MOCK_STORAGE_KEY);

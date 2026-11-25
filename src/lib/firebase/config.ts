@@ -18,7 +18,6 @@ export const isMockFirebase =
   process.env.NEXT_PUBLIC_FIREBASE_API_KEY.includes('your_api_key');
 
 let app: FirebaseApp;
-let auth: Auth;
 let db: Firestore;
 
 if (!getApps().length) {
@@ -41,6 +40,6 @@ if (!getApps().length) {
   }
 }
 
-auth = getAuth(app);
+const auth: Auth = getAuth(app);
 
 export { app, auth, db };
