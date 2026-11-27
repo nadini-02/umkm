@@ -1,5 +1,6 @@
 import { Kejadian, SaldoStok, Mitra } from '@/types';
 import { getDaysUntilExpiry } from '../utils/date';
+import { kejadianEfektif } from './koreksi';
 
 export interface ReportFilter {
   periodType: 'daily' | 'monthly' | 'yearly';
@@ -48,8 +49,9 @@ export interface ReportSummary {
   daftarBarangTerbuang: WasteReportItem[];
 }
 
+/** Catatan pada periode & toko terpilih. Catatan yang dibatalkan beserta koreksinya tidak dihitung. */
 export function filterKejadianByPeriod(kejadianList: Kejadian[], filter: ReportFilter): Kejadian[] {
-  return kejadianList.filter((k) => {
+  return kejadianEfektif(kejadianList).filter((k) => {
     // 1. Filter Waktu (WIB) dengan fallback aman
     let matchTime = true;
     if (filter.periodType === 'daily') {

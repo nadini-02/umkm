@@ -1,29 +1,40 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import {
   getProdukList,
   getVarianList,
   getBatchList,
   getSaldoStokList,
+  getKejadianList,
 } from '@/lib/services/storageService';
 import { executeProduksi } from '@/lib/services/transactionEngine';
 import { generateBatchId } from '@/lib/services/batchGenerator';
 import { Produk, VarianKemasan, BatchProduksi, SaldoStok } from '@/types';
 import { getWibDate, formatDateIndo, getDaysUntilExpiry } from '@/lib/utils/date';
 import { Card } from '@/components/ui/Card';
-import { Button } from '@/components/ui/Button';
+import { Button, buttonClass } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
-import { Plus, Layers, Calendar, AlertTriangle, CheckCircle, Package } from 'lucide-react';
+import { KontenDimuat, pesanGagalMuat } from '@/components/ui/AlurTransaksi';
+import { FITUR } from '@/lib/istilah';
+import { petaPembatalan } from '@/lib/services/koreksi';
+import {
+  Plus,
+  Layers,
+  AlertTriangle,
+  Package,
+} from 'lucide-react';
 
 export default function BatchPage() {
   const [produkList, setProdukList] = useState<Produk[]>([]);
   const [varianList, setVarianList] = useState<VarianKemasan[]>([]);
   const [batchList, setBatchList] = useState<BatchProduksi[]>([]);
   const [saldoStokList, setSaldoStokList] = useState<SaldoStok[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [dimuat, setDimuat] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Form Catat Produksi State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -37,33 +48,56 @@ export default function BatchPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const loadData = async () => {
-    setLoading(true);
+  /** Ambil data dari server; state baru diubah setelah data (atau kegagalan) datang. */
+  const ambilData = async (): Promise<() => void> => {
     try {
-      const [p, v, b, s] = await Promise.all([
+      const [p, v, b, s, k] = await Promise.all([
         getProdukList(),
         getVarianList(),
         getBatchList(),
         getSaldoStokList(),
+        getKejadianList(),
       ]);
-      setProdukList(p);
-      setVarianList(v);
-      setBatchList(b.sort((a, b) => b.createdAt - a.createdAt));
-      setSaldoStokList(s);
-      if (v.length > 0 && !selectedVarianId) {
-        setSelectedVarianId(v[0].id);
-      }
-    } finally {
-      setLoading(false);
+      const batal = petaPembatalan(k);
+      const batchBatal = new Set(
+        k.filter((e) => e.jenis === 'produksi' && batal.has(e.id)).flatMap((e) => e.baris.map((x) => x.batchId))
+      );
+      return () => {
+        setProdukList(p);
+        setVarianList(v);
+        setBatchList(b.filter((x) => !batchBatal.has(x.id)).sort((a, b) => b.createdAt - a.createdAt));
+        setSaldoStokList(s);
+        if (v.length > 0) setSelectedVarianId((prev) => prev || v[0].id);
+        setDimuat(true);
+        setLoadError(null);
+      };
+    } catch (e) {
+      console.error(e);
+      return () => {
+        setLoadError(pesanGagalMuat('Data batch produksi'));
+      };
     }
   };
 
+  const loadData = async () => {
+    setLoadError(null);
+    (await ambilData())();
+  };
+
   useEffect(() => {
-    loadData();
+    let active = true;
+    (async () => {
+      const terapkan = await ambilData();
+      if (active) terapkan();
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleProduksiSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setErrorMsg(null);
 
     const varian = varianList.find((v) => v.id === selectedVarianId);
@@ -130,7 +164,7 @@ export default function BatchPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-900">Batch Produksi & Stok</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-900">{FITUR.batch.nama}</h1>
           <p className="text-xs sm:text-sm text-gray-500">
             Catat hasil produksi baru, tanggal kadaluarsa, dan pantau lokasi sebaran stok.
           </p>
@@ -140,6 +174,7 @@ export default function BatchPage() {
             setErrorMsg(null);
             setIsModalOpen(true);
           }}
+          disabled={!dimuat}
           className="flex items-center gap-2 self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
@@ -148,9 +183,12 @@ export default function BatchPage() {
       </div>
 
       {/* Grid Batch */}
-      {loading ? (
-        <div className="text-center py-12 text-gray-400">Memuat data batch...</div>
-      ) : batchList.length === 0 ? (
+      {(!dimuat || loadError) && (
+        <KontenDimuat dimuat={dimuat} error={loadError} teksMemuat="Memuat data batch produksi…" onCobaLagi={loadData}>
+          {null}
+        </KontenDimuat>
+      )}
+      {!dimuat ? null : batchList.length === 0 ? (
         <Card className="text-center py-12">
           <Layers className="w-12 h-12 text-gray-300 mx-auto mb-3" />
           <h3 className="text-base font-semibold text-gray-800">Belum Ada Batch Produksi</h3>
@@ -244,9 +282,9 @@ export default function BatchPage() {
             <p className="text-xs text-gray-600 mb-3">
               Katalog belum memiliki produk atau varian kemasan.
             </p>
-            <Button size="sm" onClick={() => (window.location.href = '/katalog')}>
-              Buka Halaman Katalog
-            </Button>
+            <Link href={FITUR.katalog.href} className={buttonClass({ size: 'sm' })}>
+              Buka {FITUR.katalog.nama}
+            </Link>
           </div>
         ) : (
           <form onSubmit={handleProduksiSubmit} className="space-y-4">

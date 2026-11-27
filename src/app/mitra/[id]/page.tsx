@@ -15,6 +15,10 @@ import { formatDateIndo, getDaysUntilExpiry, getExpiryStatus } from '@/lib/utils
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { GagalMuat, Memuat, pesanGagalMuat } from '@/components/ui/AlurTransaksi';
+import { FITUR, LABEL_KEJADIAN } from '@/lib/istilah';
+import { petaPembatalan } from '@/lib/services/koreksi';
+import { StatusKoreksi } from '@/components/ui/StatusKoreksi';
 import {
   ArrowLeft,
   Store,
@@ -31,8 +35,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Clock,
-  Sparkles,
-  ChevronRight,
   TrendingUp,
   Receipt,
   Boxes,
@@ -61,15 +63,17 @@ function MitraDetailContent() {
   const [stokToko, setStokToko] = useState<SaldoStok[]>([]);
   const [kejadianToko, setKejadianToko] = useState<Kejadian[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [percobaan, setPercobaan] = useState(0);
 
   // Filter States
   const [stokTab, setStokTab] = useState<'semua' | 'perlu_tindakan' | 'aman'>('semua');
   const [kejadianFilter, setKejadianFilter] = useState<'semua' | EventType>('semua');
 
   useEffect(() => {
+    let active = true;
     async function fetchData() {
       if (!tokoId) return;
-      setLoading(true);
       try {
         const [m, t, s, k] = await Promise.all([
           getMitraById(tokoId),
@@ -77,25 +81,35 @@ function MitraDetailContent() {
           getSaldoStokList(tokoId),
           getKejadianList(),
         ]);
+        if (!active) return;
         setMitra(m);
         setTagihan(t);
         setStokToko(s.filter((item) => item.jumlah > 0));
         setKejadianToko(k.filter((item) => item.tokoId === tokoId));
+        setLoadError(null);
+      } catch (e) {
+        console.error(e);
+        if (active) setLoadError(pesanGagalMuat('Data toko ini'));
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
-    fetchData();
-  }, [tokoId]);
+    void fetchData();
+    return () => {
+      active = false;
+    };
+  }, [tokoId, percobaan]);
 
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center py-16 space-y-3">
-        <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin" />
-        <p className="text-sm text-gray-500 font-medium">Memuat data lengkap toko mitra...</p>
-      </div>
-    );
-  }
+  const cobaLagi = () => {
+    setLoading(true);
+    setLoadError(null);
+    setPercobaan((n) => n + 1);
+  };
+
+  if (loading) return <Memuat teks="Memuat data toko…" />;
+
+  // Gagal memuat bukan berarti tokonya tidak ada: jangan tampilkan "Toko tidak ditemukan".
+  if (loadError) return <GagalMuat pesan={loadError} onCobaLagi={cobaLagi} />;
 
   if (!mitra) {
     return (
@@ -130,6 +144,7 @@ function MitraDetailContent() {
   });
 
   // Filter riwayat kejadian
+  const pembatalan = petaPembatalan(kejadianToko);
   const filteredKejadian = kejadianToko.filter((evt) => {
     if (kejadianFilter === 'semua') return true;
     return evt.jenis === kejadianFilter;
@@ -146,7 +161,7 @@ function MitraDetailContent() {
           className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-600 hover:text-gray-900 bg-white px-3 py-1.5 rounded-xl border border-gray-200 transition-colors shadow-2xs"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Daftar Mitra</span>
+          <span>{FITUR.mitra.nama}</span>
         </Link>
         <span className="text-xs font-semibold text-gray-400">Pusat Kendali Toko</span>
       </div>
@@ -215,7 +230,7 @@ function MitraDetailContent() {
             <Link href={`/titip?tokoId=${mitra.id}`}>
               <Button size="sm" className="w-full flex items-center justify-center gap-1.5 font-bold">
                 <PackagePlus className="w-4 h-4" />
-                <span>Titip Barang</span>
+                <span>{FITUR.titip.nama}</span>
               </Button>
             </Link>
 
@@ -227,7 +242,7 @@ function MitraDetailContent() {
                   className="w-full flex items-center justify-center gap-1.5 font-bold border-rose-200 text-rose-700 hover:bg-rose-50"
                 >
                   <RefreshCw className="w-4 h-4 text-rose-600" />
-                  <span>Tarik & Ganti</span>
+                  <span>{FITUR.tarikGanti.nama}</span>
                 </Button>
               </Link>
             ) : (
@@ -238,7 +253,7 @@ function MitraDetailContent() {
                   className="w-full flex items-center justify-center gap-1.5 font-bold border-purple-200 text-purple-700 hover:bg-purple-50"
                 >
                   <Calculator className="w-4 h-4 text-purple-600" />
-                  <span>Hitung Ulang</span>
+                  <span>{FITUR.hitungUlang.nama}</span>
                 </Button>
               </Link>
             )}
@@ -250,7 +265,7 @@ function MitraDetailContent() {
                 className="w-full flex items-center justify-center gap-1.5 font-bold"
               >
                 <Wallet className="w-4 h-4" />
-                <span>Terima Bayar</span>
+                <span>{FITUR.pembayaran.nama}</span>
               </Button>
             </Link>
           </div>
@@ -274,7 +289,7 @@ function MitraDetailContent() {
               <Link href={`/pembayaran?tokoId=${mitra.id}`}>
                 <Button size="sm" variant="success" className="font-bold flex items-center gap-1.5">
                   <Wallet className="w-4 h-4" />
-                  <span>Lunasi Sekarang</span>
+                  <span>{FITUR.pembayaran.nama}</span>
                 </Button>
               </Link>
             </div>
@@ -388,7 +403,7 @@ function MitraDetailContent() {
             <Link href={`/titip?tokoId=${mitra.id}`}>
               <Button size="sm" className="font-bold gap-1 mt-1">
                 <PackagePlus className="w-4 h-4" />
-                <span>Titipkan Produk Baru</span>
+                <span>{FITUR.titip.nama}</span>
               </Button>
             </Link>
           </Card>
@@ -462,7 +477,7 @@ function MitraDetailContent() {
                   {/* Tombol Pintas Aksi Langsung per Batch */}
                   <div className="pt-1">
                     {isBayarDiAwal ? (
-                      <Link href={`/tarik-ganti?tokoId=${mitra.id}`}>
+                      <Link href={`/tarik-ganti?tokoId=${mitra.id}&batchLamaId=${stok.batchId}`}>
                         <button
                           type="button"
                           className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
@@ -472,17 +487,17 @@ function MitraDetailContent() {
                           }`}
                         >
                           <RefreshCw className="w-3.5 h-3.5" />
-                          <span>{isExpired ? 'Tukar Kadaluarsa Sekarang' : 'Tukar Batch'}</span>
+                          <span>{FITUR.tarikGanti.nama} batch ini</span>
                         </button>
                       </Link>
                     ) : (
-                      <Link href={`/hitung-ulang?tokoId=${mitra.id}`}>
+                      <Link href={`/hitung-ulang?tokoId=${mitra.id}&batchId=${stok.batchId}`}>
                         <button
                           type="button"
                           className="w-full py-2 px-3 rounded-xl text-xs font-bold bg-purple-50 text-purple-800 hover:bg-purple-100 border border-purple-200 flex items-center justify-center gap-1.5 transition-colors"
                         >
                           <Calculator className="w-3.5 h-3.5 text-purple-600" />
-                          <span>Hitung Ulang Batch Ini</span>
+                          <span>{FITUR.hitungUlang.nama} batch ini</span>
                         </button>
                       </Link>
                     )}
@@ -522,7 +537,7 @@ function MitraDetailContent() {
                   : 'text-gray-500 hover:text-blue-700'
               }`}
             >
-              Titip
+              {LABEL_KEJADIAN.titip}
             </button>
             <button
               onClick={() => setKejadianFilter('hitung_ulang')}
@@ -532,7 +547,7 @@ function MitraDetailContent() {
                   : 'text-gray-500 hover:text-purple-700'
               }`}
             >
-              Hitung
+              {LABEL_KEJADIAN.hitung_ulang}
             </button>
             <button
               onClick={() => setKejadianFilter('tarik_ganti')}
@@ -542,7 +557,7 @@ function MitraDetailContent() {
                   : 'text-gray-500 hover:text-amber-700'
               }`}
             >
-              Tukar
+              {LABEL_KEJADIAN.tarik_ganti}
             </button>
             <button
               onClick={() => setKejadianFilter('pembayaran')}
@@ -552,7 +567,7 @@ function MitraDetailContent() {
                   : 'text-gray-500 hover:text-emerald-700'
               }`}
             >
-              Bayar
+              {LABEL_KEJADIAN.pembayaran}
             </button>
           </div>
         </div>
@@ -592,7 +607,7 @@ function MitraDetailContent() {
                         {isHitung && <Calculator className="w-3 h-3" />}
                         {isTarikGanti && <RefreshCw className="w-3 h-3" />}
                         {isBayar && <Wallet className="w-3 h-3" />}
-                        <span className="capitalize">{evt.jenis.replace('_', ' ')}</span>
+                        <span>{LABEL_KEJADIAN[evt.jenis]}</span>
                       </span>
                       <span className="text-gray-400 font-mono text-[11px]">{evt.id}</span>
                     </div>
@@ -622,7 +637,7 @@ function MitraDetailContent() {
                   {/* Arus Keuangan */}
                   <div className="flex items-center justify-between pt-1 text-xs">
                     <div className="text-gray-500">
-                      {evt.nilaiSeharusnya > 0 && (
+                      {evt.jenis !== 'koreksi' && evt.nilaiSeharusnya > 0 && (
                         <span>
                           Hak Tagih Terbentuk:{' '}
                           <strong className="text-gray-900">{formatRupiah(evt.nilaiSeharusnya)}</strong>
@@ -630,13 +645,15 @@ function MitraDetailContent() {
                       )}
                     </div>
                     <div>
-                      {evt.nominalUang > 0 && (
+                      {evt.jenis !== 'koreksi' && evt.nominalUang > 0 && (
                         <span className="text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
                           Kas Masuk: +{formatRupiah(evt.nominalUang)}
                         </span>
                       )}
                     </div>
                   </div>
+
+                  <StatusKoreksi kejadian={evt} pembatalan={pembatalan.get(evt.id)} />
                 </div>
               );
             })}
@@ -650,12 +667,7 @@ function MitraDetailContent() {
 export default function MitraDetailPage() {
   return (
     <Suspense
-      fallback={
-        <div className="flex flex-col items-center justify-center py-16 space-y-3">
-          <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin" />
-          <p className="text-sm text-gray-500 font-medium">Memuat detail toko...</p>
-        </div>
-      }
+      fallback={<Memuat teks="Memuat data toko…" />}
     >
       <MitraDetailContent />
     </Suspense>

@@ -1,28 +1,28 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { getPengeluaranList } from '@/lib/services/storageService';
+import { getKejadianList, getPengeluaranList } from '@/lib/services/storageService';
+import { pengeluaranBerlaku } from '@/lib/services/koreksi';
 import { executePengeluaran } from '@/lib/services/transactionEngine';
 import { Pengeluaran } from '@/types';
-import { formatRupiah, parseRupiah } from '@/lib/utils/currency';
+import { formatRupiah } from '@/lib/utils/currency';
 import { getWibDate, formatDateIndo } from '@/lib/utils/date';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
+import { RupiahInput } from '@/components/ui/RupiahInput';
+import { KontenDimuat, pesanGagalMuat } from '@/components/ui/AlurTransaksi';
+import { FITUR } from '@/lib/istilah';
 import {
   Receipt,
   Plus,
   AlertTriangle,
   CheckCircle2,
   Search,
-  Filter,
   Calendar,
-  TrendingDown,
   PieChart,
-  Sparkles,
   X,
-  RefreshCw,
 } from 'lucide-react';
 
 interface KategoriConfig {
@@ -105,7 +105,8 @@ const PRESET_NOMINAL = [20000, 50000, 100000, 250000, 500000];
 
 export default function PengeluaranPage() {
   const [pengeluaranList, setPengeluaranList] = useState<Pengeluaran[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [dimuat, setDimuat] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Filters
   const [periodFilter, setPeriodFilter] = useState<'bulan_ini' | 'hari_ini' | 'semua'>('bulan_ini');
@@ -114,7 +115,8 @@ export default function PengeluaranPage() {
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [nominal, setNominal] = useState('');
+  const [nominalInput, setNominalInput] = useState<number | null>(null);
+  const [nominalError, setNominalError] = useState<string | null>(null);
   const [selectedKategori, setSelectedKategori] = useState<string>('Bahan Baku');
   const [kategoriCustom, setKategoriCustom] = useState('');
   const [tanggalWib, setTanggalWib] = useState(getWibDate().format('YYYY-MM-DD'));
@@ -124,28 +126,46 @@ export default function PengeluaranPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  /** Pengeluaran yang masih berlaku: yang sudah dibatalkan lewat Koreksi tidak ditampilkan dan tidak dijumlahkan. */
+  const ambilPengeluaran = async () => {
+    const [list, kejadian] = await Promise.all([getPengeluaranList(), getKejadianList()]);
+    return pengeluaranBerlaku(list, kejadian);
+  };
+
   const loadData = async () => {
-    setLoading(true);
+    setLoadError(null);
     try {
-      const list = await getPengeluaranList();
+      const list = await ambilPengeluaran();
       setPengeluaranList(list);
-    } finally {
-      setLoading(false);
+      setDimuat(true);
+    } catch (e) {
+      console.error(e);
+      setLoadError(pesanGagalMuat('Catatan pengeluaran'));
     }
   };
 
   useEffect(() => {
-    loadData();
+    let active = true;
+    (async () => {
+      try {
+        const list = await ambilPengeluaran();
+        if (!active) return;
+        setPengeluaranList(list);
+        setDimuat(true);
+      } catch (e) {
+        console.error(e);
+        if (active) setLoadError(pesanGagalMuat('Catatan pengeluaran'));
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Quick preset handlers
-  const handleAddPresetNominal = (amt: number) => {
-    const cur = parseRupiah(nominal) || 0;
-    setNominal(String(cur + amt));
-  };
-
-  const handleSetPresetNominal = (amt: number) => {
-    setNominal(String(amt));
+  const bukaFormulir = () => {
+    setErrorMsg(null);
+    setNominalError(null);
+    setIsModalOpen(true);
   };
 
   const handleSavePengeluaran = async (e: React.FormEvent) => {
@@ -153,11 +173,12 @@ export default function PengeluaranPage() {
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    const numNominal = parseRupiah(nominal);
+    const numNominal = nominalInput ?? 0;
     if (numNominal <= 0) {
-      setErrorMsg('Nominal pengeluaran harus lebih besar dari Rp 0!');
+      setNominalError('Isi jumlah uang yang dikeluarkan.');
       return;
     }
+    setNominalError(null);
 
     const finalKategori =
       selectedKategori === 'Lainnya' && kategoriCustom.trim()
@@ -173,9 +194,9 @@ export default function PengeluaranPage() {
         catatan: catatan.trim() || '',
       });
 
-      setSuccessMsg(`Pengeluaran ${formatRupiah(numNominal)} (${finalKategori}) berhasil dicatat!`);
+      setSuccessMsg(`Pengeluaran ${formatRupiah(numNominal)} untuk ${finalKategori} tercatat.`);
       setIsModalOpen(false);
-      setNominal('');
+      setNominalInput(null);
       setCatatan('');
       setKategoriCustom('');
       setSelectedKategori('Bahan Baku');
@@ -184,7 +205,7 @@ export default function PengeluaranPage() {
       if (err instanceof Error) {
         setErrorMsg(err.message);
       } else {
-        setErrorMsg('Gagal mencatat pengeluaran.');
+        setErrorMsg('Pengeluaran belum tersimpan karena koneksi bermasalah. Isian Anda masih utuh, coba simpan lagi.');
       }
     } finally {
       setSubmitting(false);
@@ -283,27 +304,19 @@ export default function PengeluaranPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-rose-700 font-bold text-xs uppercase tracking-wider mb-1">
-            <Receipt className="w-4 h-4" />
-            <span>Manajemen Beban Usaha</span>
-          </div>
-          <h1 className="text-xl sm:text-2xl font-black text-gray-900">
-            Biaya Operasional & Produksi
-          </h1>
-          <p className="text-xs text-gray-500 mt-0.5">
-            Catat belanja bahan baku, gas, kemasan, bensin dan operasional harian (PRD 5.4).
+          <h1 className="text-xl sm:text-2xl font-black text-gray-900">{FITUR.pengeluaran.nama}</h1>
+          <p className="text-sm text-gray-600 mt-0.5">
+            Catat belanja bahan baku, gas, kemasan, bensin, dan biaya harian lainnya.
           </p>
         </div>
 
         <Button
-          onClick={() => {
-            setErrorMsg(null);
-            setIsModalOpen(true);
-          }}
+          onClick={bukaFormulir}
+          disabled={!dimuat}
           className="flex items-center justify-center gap-2 font-bold shadow-md self-start sm:self-auto w-full sm:w-auto"
         >
           <Plus className="w-4 h-4" />
-          <span>Catat Biaya Baru</span>
+          <span>Catat Pengeluaran</span>
         </Button>
       </div>
 
@@ -315,6 +328,7 @@ export default function PengeluaranPage() {
           </div>
           <button
             onClick={() => setSuccessMsg(null)}
+            aria-label="Tutup pesan"
             className="text-emerald-700 hover:text-emerald-900 p-1"
           >
             <X className="w-4 h-4" />
@@ -322,6 +336,12 @@ export default function PengeluaranPage() {
         </div>
       )}
 
+      <KontenDimuat
+        dimuat={dimuat}
+        error={loadError}
+        teksMemuat="Memuat catatan pengeluaran…"
+        onCobaLagi={loadData}
+      >
       {/* DASHBOARD RINGKAS 3 METRIK */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <Card className="bg-gradient-to-br from-rose-900 to-rose-950 text-white p-5 border-rose-800 shadow-sm relative overflow-hidden">
@@ -329,7 +349,7 @@ export default function PengeluaranPage() {
             Rp
           </div>
           <p className="text-xs text-rose-200 uppercase tracking-wider font-bold">
-            Beban Bulan Ini (WIB)
+            Pengeluaran Bulan Ini
           </p>
           <p className="text-2xl sm:text-3xl font-black mt-1 text-white">
             {formatRupiah(stats.bulanIni)}
@@ -342,7 +362,7 @@ export default function PengeluaranPage() {
         <Card className="p-5 border-gray-200 shadow-xs">
           <div className="flex items-center justify-between">
             <p className="text-xs text-gray-500 uppercase tracking-wider font-bold">
-              Beban Hari Ini
+              Pengeluaran Hari Ini
             </p>
             <Calendar className="w-4 h-4 text-gray-400" />
           </div>
@@ -353,7 +373,7 @@ export default function PengeluaranPage() {
         <Card className="p-5 border-gray-200 shadow-xs">
           <div className="flex items-center justify-between">
             <p className="text-xs text-gray-500 uppercase tracking-wider font-bold">
-              Pos Biaya Terbesar
+              Kategori Terbesar
             </p>
             <PieChart className="w-4 h-4 text-gray-400" />
           </div>
@@ -485,22 +505,17 @@ export default function PengeluaranPage() {
       </Card>
 
       {/* DAFTAR PENGELUARAN */}
-      {loading ? (
-        <div className="flex flex-col items-center justify-center py-16 space-y-3">
-          <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin" />
-          <p className="text-sm text-gray-500 font-medium">Memuat catatan pengeluaran...</p>
-        </div>
-      ) : filteredList.length === 0 ? (
+      {filteredList.length === 0 ? (
         <Card className="text-center py-12 space-y-3 border-dashed border-2 border-gray-200">
           <Receipt className="w-12 h-12 text-gray-300 mx-auto" />
           <h3 className="text-base font-bold text-gray-800">Tidak Ada Catatan Pengeluaran</h3>
           <p className="text-xs text-gray-500 max-w-sm mx-auto">
-            {searchQuery || categoryFilter !== 'semua' || periodFilter !== 'semua'
-              ? 'Tidak ada pengeluaran yang cocok dengan kriteria filter Anda.'
+            {pengeluaranList.length > 0
+              ? 'Tidak ada pengeluaran yang cocok dengan pilihan periode, kategori, atau pencarian di atas.'
               : 'Belum ada pengeluaran operasional yang dicatat. Catat belanja bahan baku atau bensin Anda.'}
           </p>
-          <Button size="sm" onClick={() => setIsModalOpen(true)} className="font-bold">
-            Catat Pengeluaran Baru
+          <Button size="sm" onClick={bukaFormulir} className="font-bold">
+            Catat Pengeluaran
           </Button>
         </Card>
       ) : (
@@ -547,12 +562,13 @@ export default function PengeluaranPage() {
           })}
         </Card>
       )}
+      </KontenDimuat>
 
       {/* MODAL CATAT PENGELUARAN */}
       <Modal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title="Catat Biaya Operasional Baru"
+        title="Catat Pengeluaran"
       >
         <form onSubmit={handleSavePengeluaran} className="space-y-4">
           {errorMsg && (
@@ -562,55 +578,24 @@ export default function PengeluaranPage() {
             </div>
           )}
 
-          {/* Nominal Input & Preview */}
-          <div className="space-y-1.5">
-            <Input
-              label="Nominal Pengeluaran (Rp)"
-              type="number"
-              required
-              min={1}
-              placeholder="Contoh: 75000"
-              value={nominal}
-              onChange={(e) => setNominal(e.target.value)}
-              className="text-xl font-black text-rose-700"
-            />
-            {parseRupiah(nominal) > 0 && (
-              <p className="text-xs font-bold text-rose-800 pl-1">
-                Terbaca: {formatRupiah(parseRupiah(nominal))}
-              </p>
-            )}
-
-            {/* Quick Nominal Presets */}
-            <div className="pt-1">
-              <label className="block text-[11px] font-bold text-gray-500 uppercase tracking-wider mb-1">
-                Preset Cepat Tambah Nominal:
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {PRESET_NOMINAL.map((amt) => (
-                  <button
-                    key={amt}
-                    type="button"
-                    onClick={() => handleAddPresetNominal(amt)}
-                    className="px-2.5 py-1 rounded-lg bg-gray-100 hover:bg-emerald-100 hover:text-emerald-800 text-xs font-bold text-gray-700 transition-colors"
-                  >
-                    +{amt >= 1000000 ? `${amt / 1000000}jt` : `${amt / 1000}rb`}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setNominal('')}
-                  className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-bold"
-                >
-                  Reset
-                </button>
-              </div>
-            </div>
-          </div>
+          <RupiahInput
+            id="pengeluaran-nominal"
+            label="Jumlah"
+            tone="keluar"
+            value={nominalInput}
+            onChange={(v) => {
+              setNominalInput(v);
+              setNominalError(null);
+            }}
+            error={nominalError ?? undefined}
+            hint="Ketik angka saja; titik ribuan muncul sendiri."
+            presets={PRESET_NOMINAL.map((v) => ({ value: v }))}
+          />
 
           {/* Pilih Kategori Visual Chips */}
           <div className="space-y-1.5">
             <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider">
-              Kategori Pengeluaran
+              Kategori
             </label>
             <div className="grid grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
               {KATEGORI_OPTIONS.map((cat) => (
@@ -633,7 +618,7 @@ export default function PengeluaranPage() {
 
           {selectedKategori === 'Lainnya' && (
             <Input
-              label="Tulis Nama Kategori Khusus"
+              label="Nama kategori"
               required
               placeholder="Contoh: Iuran Keamanan atau Konsumsi Lembur"
               value={kategoriCustom}
@@ -642,7 +627,7 @@ export default function PengeluaranPage() {
           )}
 
           <Input
-            label="Tanggal Pengeluaran (WIB)"
+            label="Tanggal"
             type="date"
             required
             value={tanggalWib}
@@ -650,7 +635,7 @@ export default function PengeluaranPage() {
           />
 
           <Input
-            label="Catatan Detail (Opsional)"
+            label="Catatan (opsional)"
             placeholder="Contoh: Beli minyak kemasan 5 liter di Toko Grosir Jaya"
             value={catatan}
             onChange={(e) => setCatatan(e.target.value)}

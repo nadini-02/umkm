@@ -15,13 +15,25 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
-import { Plus, Store, Phone, MapPin, ChevronRight, Edit, FileText } from 'lucide-react';
+import { KontenDimuat, pesanGagalMuat } from '@/components/ui/AlurTransaksi';
+import { FITUR } from '@/lib/istilah';
+import {
+  Plus,
+  Store,
+  Phone,
+  MapPin,
+  ChevronRight,
+  Edit,
+} from 'lucide-react';
 
 export default function MitraPage() {
   const [mitraList, setMitraList] = useState<Mitra[]>([]);
   const [tagihanList, setTagihanList] = useState<SaldoTagihan[]>([]);
   const [saldoStokList, setSaldoStokList] = useState<SaldoStok[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [dimuat, setDimuat] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [menyimpan, setMenyimpan] = useState(false);
+  const [simpanError, setSimpanError] = useState<string | null>(null);
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -32,29 +44,53 @@ export default function MitraPage() {
   const [modelBayarBawaan, setModelBayarBawaan] = useState<PaymentModel>('sesuai_laku');
   const [catatan, setCatatan] = useState('');
 
-  const loadData = async () => {
-    setLoading(true);
+  /** Ambil data dari server; state baru diubah setelah data (atau kegagalan) datang. */
+  const ambilData = async (): Promise<() => void> => {
     try {
       const [m, t, s] = await Promise.all([
         getMitraList(),
         getSaldoTagihanList(),
         getSaldoStokList(),
       ]);
-      setMitraList(m);
-      setTagihanList(t);
-      setSaldoStokList(s);
-    } finally {
-      setLoading(false);
+      return () => {
+        setMitraList(m);
+        setTagihanList(t);
+        setSaldoStokList(s);
+        setDimuat(true);
+        setLoadError(null);
+      };
+    } catch (e) {
+      console.error(e);
+      return () => {
+        setLoadError(pesanGagalMuat('Daftar toko mitra'));
+      };
     }
   };
 
+  const loadData = async () => {
+    setLoadError(null);
+    (await ambilData())();
+  };
+
   useEffect(() => {
-    loadData();
+    let active = true;
+    (async () => {
+      const terapkan = await ambilData();
+      if (active) terapkan();
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
+
+  const tutupModal = () => {
+    setIsModalOpen(false);
+    setSimpanError(null);
+  };
 
   const handleSaveMitra = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!namaToko.trim()) return;
+    if (!namaToko.trim() || menyimpan) return;
 
     const id = editingMitra ? editingMitra.id : `MTR-${Date.now()}`;
     const newMitra: Mitra = {
@@ -69,7 +105,21 @@ export default function MitraPage() {
       updatedAt: Date.now(),
     };
 
-    await saveMitra(newMitra);
+    setMenyimpan(true);
+    setSimpanError(null);
+    try {
+      await saveMitra(newMitra);
+    } catch (err) {
+      console.error(err);
+      setSimpanError(
+        err instanceof Error && err.message
+          ? `Belum tersimpan: ${err.message}`
+          : 'Belum tersimpan karena koneksi bermasalah. Isian Anda masih utuh, coba simpan lagi.'
+      );
+      return;
+    } finally {
+      setMenyimpan(false);
+    }
     setIsModalOpen(false);
     setEditingMitra(null);
     setNamaToko('');
@@ -95,7 +145,7 @@ export default function MitraPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-900">Mitra Toko Titipan</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-900">{FITUR.mitra.nama}</h1>
           <p className="text-xs sm:text-sm text-gray-500">
             Daftar toko konsinyasi, model pembayaran bawaan, dan piutang terbuka.
           </p>
@@ -110,6 +160,7 @@ export default function MitraPage() {
             setCatatan('');
             setIsModalOpen(true);
           }}
+          disabled={!dimuat}
           className="flex items-center gap-2 self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
@@ -118,9 +169,12 @@ export default function MitraPage() {
       </div>
 
       {/* Grid Mitra */}
-      {loading ? (
-        <div className="text-center py-12 text-gray-400">Memuat data mitra...</div>
-      ) : mitraList.length === 0 ? (
+      {(!dimuat || loadError) && (
+        <KontenDimuat dimuat={dimuat} error={loadError} teksMemuat="Memuat daftar toko mitra…" onCobaLagi={loadData}>
+          {null}
+        </KontenDimuat>
+      )}
+      {!dimuat ? null : mitraList.length === 0 ? (
         <Card className="text-center py-12">
           <Store className="w-12 h-12 text-gray-300 mx-auto mb-3" />
           <h3 className="text-base font-semibold text-gray-800">Belum Ada Toko Mitra</h3>
@@ -228,7 +282,7 @@ export default function MitraPage() {
       {/* MODAL TAMBAH/UBAH MITRA */}
       <Modal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={tutupModal}
         title={editingMitra ? 'Ubah Toko Mitra' : 'Tambah Toko Mitra Baru'}
       >
         <form onSubmit={handleSaveMitra} className="space-y-4">
@@ -282,15 +336,19 @@ export default function MitraPage() {
             onChange={(e) => setCatatan(e.target.value)}
           />
 
+          {simpanError && (
+            <p role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-xl p-3">
+              {simpanError}
+            </p>
+          )}
+
           <div className="pt-2 flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setIsModalOpen(false)}
-            >
+            <Button type="button" variant="outline" onClick={tutupModal} disabled={menyimpan}>
               Batal
             </Button>
-            <Button type="submit">Simpan Mitra</Button>
+            <Button type="submit" loading={menyimpan} loadingText="Menyimpan…">
+              Simpan Mitra
+            </Button>
           </div>
         </form>
       </Modal>

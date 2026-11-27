@@ -2,6 +2,7 @@ import { runTransaction, doc } from 'firebase/firestore';
 import { db, isMockFirebase } from '../firebase/config';
 import { getWibKeys } from '../utils/date';
 import { sanitizePayload } from '../utils/firestore';
+import { efekPembalik, idKoreksi, type EfekStok } from './koreksi';
 import {
   Kejadian,
   SaldoStok,
@@ -671,11 +672,22 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
     catatan,
   } = params;
 
-  if (qtyTarik <= 0 || qtyGanti <= 0) {
-    throw new Error('Jumlah tarik dan ganti harus lebih dari 0!');
+  if (qtyTarik <= 0) {
+    throw new Error('Jumlah tarik harus lebih dari 0!');
   }
 
-  if (batchLamaId === batchBaruId) {
+  if (qtyGanti < 0) {
+    throw new Error('Jumlah ganti tidak boleh negatif!');
+  }
+
+  // qtyGanti = 0 berarti "tarik saja": barang ditarik tanpa dikirim pengganti.
+  const adaGanti = qtyGanti > 0;
+
+  if (adaGanti && !batchBaruId) {
+    throw new Error('Pilih batch pengganti dari gudang!');
+  }
+
+  if (adaGanti && batchLamaId === batchBaruId) {
     throw new Error('Batch pengganti harus berbeda dari batch lama yang ditarik!');
   }
 
@@ -707,14 +719,18 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
         statusSisa,
         qtySisa: qtyTarik,
       },
-      {
-        batchId: batchBaruId,
-        varianId: varianBaruId,
-        namaItem: `Ganti: ${namaItemBaru}`,
-        qty: qtyGanti,
-        hargaSnapshot: 0,
-        subtotal: 0,
-      },
+      ...(adaGanti
+        ? [
+            {
+              batchId: batchBaruId,
+              varianId: varianBaruId,
+              namaItem: `Ganti: ${namaItemBaru}`,
+              qty: qtyGanti,
+              hargaSnapshot: 0,
+              subtotal: 0,
+            },
+          ]
+        : []),
     ],
     // PRD 5.2 & FR-44: Tidak ada pemasukan atau piutang baru
     nominalUang: 0,
@@ -723,7 +739,7 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
       catatan ||
       `Tarik ${qtyTarik} (${namaItemLama}, ${
         statusSisa === 'kembali_ke_gudang' ? 'Kembali Gudang' : 'Dibuang'
-      }) & Ganti ${qtyGanti} (${namaItemBaru}) di ${namaToko}`,
+      })${adaGanti ? ` & Ganti ${qtyGanti} (${namaItemBaru})` : ' tanpa ganti'} di ${namaToko}`,
   };
 
   if (isMockFirebase) {
@@ -741,7 +757,7 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
 
     // 2. Validasi stok baru di gudang
     const stokGudangBaru = stoks.find((s) => s.id === saldoGudangBaruId);
-    if (!stokGudangBaru || stokGudangBaru.jumlah < qtyGanti) {
+    if (adaGanti && (!stokGudangBaru || stokGudangBaru.jumlah < qtyGanti)) {
       throw new Error(
         `Stok pengganti di gudang tidak mencukupi! Tersedia di gudang: ${
           stokGudangBaru?.jumlah || 0
@@ -775,12 +791,16 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
     }
 
     // 5. Kurangi stok baru di gudang
-    stokGudangBaru.jumlah -= qtyGanti;
-    stokGudangBaru.updatedAt = Date.now();
+    if (adaGanti && stokGudangBaru) {
+      stokGudangBaru.jumlah -= qtyGanti;
+      stokGudangBaru.updatedAt = Date.now();
+    }
 
     // 6. Tambah stok baru di toko
-    const stokTokoBaru = stoks.find((s) => s.id === saldoTokoBaruId);
-    if (stokTokoBaru) {
+    const stokTokoBaru = adaGanti ? stoks.find((s) => s.id === saldoTokoBaruId) : undefined;
+    if (!adaGanti) {
+      // tarik saja: tidak ada barang pengganti
+    } else if (stokTokoBaru) {
       stokTokoBaru.jumlah += qtyGanti;
       stokTokoBaru.updatedAt = Date.now();
     } else {
@@ -815,15 +835,15 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
 
     // 1. ALL READS FIRST (Wajib sebelum write)
     const tokoLamaDoc = await txn.get(tokoLamaRef);
-    const gudangBaruDoc = await txn.get(gudangBaruRef);
+    const gudangBaruDoc = adaGanti ? await txn.get(gudangBaruRef) : null;
     const gudangLamaDoc = statusSisa === 'kembali_ke_gudang' ? await txn.get(gudangLamaRef) : null;
-    const tokoBaruDoc = await txn.get(tokoBaruRef);
+    const tokoBaruDoc = adaGanti ? await txn.get(tokoBaruRef) : null;
 
     if (!tokoLamaDoc.exists() || (tokoLamaDoc.data().jumlah || 0) < qtyTarik) {
       throw new Error(`Stok lama di toko tidak mencukupi untuk ditarik!`);
     }
 
-    if (!gudangBaruDoc.exists() || (gudangBaruDoc.data().jumlah || 0) < qtyGanti) {
+    if (adaGanti && (!gudangBaruDoc?.exists() || (gudangBaruDoc.data().jumlah || 0) < qtyGanti)) {
       throw new Error(`Stok pengganti di gudang tidak mencukupi!`);
     }
 
@@ -857,31 +877,33 @@ export async function executeTarikGanti(params: TarikGantiParams): Promise<void>
       }
     }
 
-    txn.update(gudangBaruRef, {
-      jumlah: (gudangBaruDoc.data().jumlah || 0) - qtyGanti,
-      updatedAt: Date.now(),
-    });
-
-    if (tokoBaruDoc.exists()) {
-      txn.update(tokoBaruRef, {
-        jumlah: (tokoBaruDoc.data().jumlah || 0) + qtyGanti,
+    if (adaGanti && gudangBaruDoc && tokoBaruDoc) {
+      txn.update(gudangBaruRef, {
+        jumlah: (gudangBaruDoc.data()?.jumlah || 0) - qtyGanti,
         updatedAt: Date.now(),
       });
-    } else {
-      txn.set(
-        tokoBaruRef,
-        sanitizePayload({
-          id: saldoTokoBaruId,
-          batchId: batchBaruId,
-          lokasiId: tokoId,
-          varianId: varianBaruId,
-          produkId: '',
-          namaItemSnapshot: namaItemBaru,
-          tglKadaluarsa: tglKadaluarsaBaru,
-          jumlah: qtyGanti,
+
+      if (tokoBaruDoc.exists()) {
+        txn.update(tokoBaruRef, {
+          jumlah: (tokoBaruDoc.data().jumlah || 0) + qtyGanti,
           updatedAt: Date.now(),
-        })
-      );
+        });
+      } else {
+        txn.set(
+          tokoBaruRef,
+          sanitizePayload({
+            id: saldoTokoBaruId,
+            batchId: batchBaruId,
+            lokasiId: tokoId,
+            varianId: varianBaruId,
+            produkId: '',
+            namaItemSnapshot: namaItemBaru,
+            tglKadaluarsa: tglKadaluarsaBaru,
+            jumlah: qtyGanti,
+            updatedAt: Date.now(),
+          })
+        );
+      }
     }
 
     txn.set(evtRef, sanitizePayload(kejadian));
@@ -1005,6 +1027,7 @@ export async function executePengeluaran(params: PengeluaranParams): Promise<voi
 
   const pengeluaran: Pengeluaran = {
     id,
+    kejadianId: eventId,
     nominal,
     kategori,
     tanggalWib: wib.tanggalWib,
@@ -1042,5 +1065,174 @@ export async function executePengeluaran(params: PengeluaranParams): Promise<voi
     const evtRef = doc(db, 'kejadian', eventId);
     txn.set(expRef, sanitizePayload(pengeluaran));
     txn.set(evtRef, sanitizePayload(kejadian));
+  });
+}
+
+// ---------------- KOREKSI (PEMBATALAN LEWAT CATATAN PEMBALIK, FR-71) ----------------
+export interface KoreksiParams {
+  /** Catatan asal yang dibatalkan, persis seperti tersimpan. */
+  kejadian: Kejadian;
+  alasan: string;
+}
+
+const pesanStokKurang = (namaItem: string, ada: number, perlu: number) =>
+  `Belum bisa dibatalkan: stok ${namaItem} tinggal ${ada} bks, sedangkan pembatalan perlu mengurangi ${perlu} bks. ` +
+  'Barang ini sudah dipakai catatan lain sesudahnya.';
+
+/**
+ * Membatalkan satu catatan: menyimpan catatan "koreksi" yang menunjuk ke catatan asal dan membalik
+ * seluruh efeknya pada stok dan tagihan, dalam satu transaksi. Catatan asal tidak diubah atau dihapus.
+ * Id koreksi tetap (KOR-<id asal>), jadi pembatalan ganda dari dua perangkat ditolak oleh transaksi.
+ */
+export async function executeKoreksi(params: KoreksiParams): Promise<void> {
+  const { kejadian: asal } = params;
+  const alasan = params.alasan.trim();
+
+  if (asal.jenis === 'koreksi') throw new Error('Catatan koreksi tidak bisa dibatalkan.');
+  if (!alasan) throw new Error('Tulis alasan pembatalan.');
+
+  const pembalik = efekPembalik(asal);
+  const eventId = idKoreksi(asal.id);
+  const koreksi: Kejadian = {
+    id: eventId,
+    jenis: 'koreksi',
+    // Tanggal catatan asal: laporan periode itu ikut benar, bukan dikoreksi di periode lain.
+    tanggalWib: asal.tanggalWib,
+    bulanWib: asal.bulanWib,
+    tahunWib: asal.tahunWib,
+    timestamp: Date.now(),
+    tokoId: asal.tokoId,
+    namaTokoSnapshot: asal.namaTokoSnapshot,
+    modelBayar: asal.modelBayar,
+    baris: asal.baris,
+    nominalUang: asal.nominalUang,
+    nilaiSeharusnya: asal.nilaiSeharusnya,
+    kategoriPengeluaran: asal.kategoriPengeluaran,
+    koreksiKejadianId: asal.id,
+    jenisDikoreksi: asal.jenis,
+    catatan: alasan,
+  };
+
+  const stokBaru = (id: string, s: EfekStok, jumlah: number): SaldoStok => ({
+    id,
+    batchId: s.batchId,
+    lokasiId: s.lokasiId,
+    varianId: s.varianId,
+    produkId: '',
+    namaItemSnapshot: s.namaItem,
+    tglKadaluarsa: '',
+    jumlah,
+    updatedAt: Date.now(),
+  });
+
+  if (isMockFirebase) {
+    const kejadians = getLS<Kejadian>(LS_KEYS.kejadian);
+    if (!kejadians.some((k) => k.id === asal.id)) throw new Error('Catatan asal tidak ditemukan.');
+    if (kejadians.some((k) => k.id === eventId)) throw new Error('Catatan ini sudah dibatalkan.');
+
+    const stoks = getLS<SaldoStok>(LS_KEYS.saldoStok);
+    for (const [id, s] of pembalik.stok) {
+      const ada = stoks.find((x) => x.id === id)?.jumlah ?? 0;
+      if (ada + s.delta < 0) throw new Error(pesanStokKurang(s.namaItem, ada, -s.delta));
+    }
+    for (const [id, s] of pembalik.stok) {
+      const cur = stoks.find((x) => x.id === id);
+      if (cur) {
+        cur.jumlah += s.delta;
+        cur.updatedAt = Date.now();
+      } else {
+        stoks.push(stokBaru(id, s, s.delta));
+      }
+    }
+    setLS(LS_KEYS.saldoStok, stoks);
+
+    if (pembalik.tagihan) {
+      const t = pembalik.tagihan;
+      const tagihans = getLS<SaldoTagihan>(LS_KEYS.saldoTagihan);
+      const cur = tagihans.find((x) => x.tokoId === t.tokoId);
+      if (cur) {
+        cur.totalNilaiSeharusnya += t.seharusnya;
+        cur.totalUangDiterima += t.diterima;
+        cur.tagihanTerbuka = cur.totalNilaiSeharusnya - cur.totalUangDiterima;
+        cur.updatedAt = Date.now();
+      } else {
+        tagihans.push({
+          id: t.tokoId,
+          tokoId: t.tokoId,
+          namaToko: t.namaToko,
+          totalNilaiSeharusnya: t.seharusnya,
+          totalUangDiterima: t.diterima,
+          tagihanTerbuka: t.seharusnya - t.diterima,
+          updatedAt: Date.now(),
+        });
+      }
+      setLS(LS_KEYS.saldoTagihan, tagihans);
+    }
+
+    kejadians.push(koreksi);
+    setLS(LS_KEYS.kejadian, kejadians);
+    return;
+  }
+
+  // Live Firestore Transaction (semua baca dulu, baru tulis)
+  await runTransaction(db, async (txn) => {
+    const asalRef = doc(db, 'kejadian', asal.id);
+    const evtRef = doc(db, 'kejadian', eventId);
+    const stokEntri = [...pembalik.stok];
+    const stokRefs = stokEntri.map(([id]) => doc(db, 'saldo_stok', id));
+    const tagihanRef = pembalik.tagihan ? doc(db, 'saldo_tagihan', pembalik.tagihan.tokoId) : null;
+
+    const [asalDoc, evtDoc, stokDocs, tagihanDoc] = await Promise.all([
+      txn.get(asalRef),
+      txn.get(evtRef),
+      Promise.all(stokRefs.map((ref) => txn.get(ref))),
+      tagihanRef ? txn.get(tagihanRef) : Promise.resolve(null),
+    ]);
+
+    if (!asalDoc.exists()) throw new Error('Catatan asal tidak ditemukan.');
+    if (evtDoc.exists()) throw new Error('Catatan ini sudah dibatalkan.');
+
+    stokEntri.forEach(([, s], i) => {
+      const ada = stokDocs[i].exists() ? stokDocs[i].data()?.jumlah || 0 : 0;
+      if (ada + s.delta < 0) throw new Error(pesanStokKurang(s.namaItem, ada, -s.delta));
+    });
+
+    stokEntri.forEach(([id, s], i) => {
+      const d = stokDocs[i];
+      if (d.exists()) {
+        txn.update(stokRefs[i], { jumlah: (d.data()?.jumlah || 0) + s.delta, updatedAt: Date.now() });
+      } else {
+        txn.set(stokRefs[i], sanitizePayload(stokBaru(id, s, s.delta)));
+      }
+    });
+
+    if (pembalik.tagihan && tagihanRef) {
+      const t = pembalik.tagihan;
+      if (tagihanDoc && tagihanDoc.exists()) {
+        const seharusnya = (tagihanDoc.data().totalNilaiSeharusnya || 0) + t.seharusnya;
+        const diterima = (tagihanDoc.data().totalUangDiterima || 0) + t.diterima;
+        txn.update(tagihanRef, {
+          totalNilaiSeharusnya: seharusnya,
+          totalUangDiterima: diterima,
+          tagihanTerbuka: seharusnya - diterima,
+          updatedAt: Date.now(),
+        });
+      } else {
+        txn.set(
+          tagihanRef,
+          sanitizePayload({
+            id: t.tokoId,
+            tokoId: t.tokoId,
+            namaToko: t.namaToko,
+            totalNilaiSeharusnya: t.seharusnya,
+            totalUangDiterima: t.diterima,
+            tagihanTerbuka: t.seharusnya - t.diterima,
+            updatedAt: Date.now(),
+          })
+        );
+      }
+    }
+
+    txn.set(evtRef, sanitizePayload(koreksi));
   });
 }

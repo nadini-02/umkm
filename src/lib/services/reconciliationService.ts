@@ -1,4 +1,5 @@
 import { Kejadian, SaldoStok, SaldoTagihan } from '@/types';
+import { kejadianEfektif } from './koreksi';
 
 export interface IntegrityDiscrepancy {
   type: 'stok' | 'tagihan';
@@ -24,11 +25,13 @@ export interface IntegrityReport {
  * Menghitung ulang mutasi dari event log (immutable ledger) dan membandingkannya dengan saldo saat ini.
  */
 export function verifyDataIntegrity(
-  kejadianList: Kejadian[],
+  semuaKejadian: Kejadian[],
   saldoStokList: SaldoStok[],
   saldoTagihanList: SaldoTagihan[]
 ): IntegrityReport {
   const discrepancies: IntegrityDiscrepancy[] = [];
+  // Catatan yang dibatalkan dan koreksinya saling meniadakan, jadi keduanya dilewati.
+  const kejadianList = kejadianEfektif(semuaKejadian);
 
   // 1. REKONSILIASI STOK (Key: `${batchId}_${lokasiId}`)
   const calculatedStok = new Map<string, number>();
@@ -155,7 +158,7 @@ export function verifyDataIntegrity(
 
   return {
     isSynchronized: discrepancies.length === 0,
-    totalKejadianCount: kejadianList.length,
+    totalKejadianCount: semuaKejadian.length,
     totalStokAudited: allStokKeys.size,
     totalTagihanAudited: allTokoIds.size,
     discrepancies,

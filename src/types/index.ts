@@ -79,7 +79,10 @@ export interface Kejadian {
   nominalUang: number;      // Uang fisik diterima / dikeluarkan
   nilaiSeharusnya: number;  // Nilai hak tagih terbentuk
   kategoriPengeluaran?: string;
+  /** Hanya pada jenis "koreksi": id catatan asal yang dibatalkan. */
   koreksiKejadianId?: string;
+  /** Hanya pada jenis "koreksi": jenis catatan asal, untuk label di riwayat. */
+  jenisDikoreksi?: EventType;
   catatan?: string;
 }
 
@@ -112,4 +115,6 @@ export interface Pengeluaran {
   tanggalWib: string;
   catatan?: string;
   createdAt: number;
+  /** Catatan kejadian yang menyertainya, untuk mengenali pengeluaran yang dibatalkan. */
+  kejadianId?: string;
 }

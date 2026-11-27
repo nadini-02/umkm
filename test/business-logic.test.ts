@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatRupiah, parseRupiah } from '../src/lib/utils/currency';
+import {
+  formatRupiah,
+  parseRupiah,
+  terbilangRupiah,
+  formatAngkaRupiah,
+  bacaKetikanRupiah,
+  bacaTempelRupiah,
+  hapusMelewatiPemisah,
+  posisiSetelahDigit,
+} from '../src/lib/utils/currency';
 import { getWibKeys } from '../src/lib/utils/date';
 import { sanitizePayload } from '../src/lib/utils/firestore';
 import { generateBatchId } from '../src/lib/services/batchGenerator';
@@ -10,6 +19,7 @@ import {
   detectExpiryAlerts,
 } from '../src/lib/services/reportService';
 import { verifyDataIntegrity } from '../src/lib/services/reconciliationService';
+import { periksaPembatalan, kejadianEfektif, idKoreksi, pengeluaranBerlaku } from '../src/lib/services/koreksi';
 import {
   executeProduksi,
   executeTitip,
@@ -17,6 +27,7 @@ import {
   executeTarikGanti,
   executePembayaran,
   executePengeluaran,
+  executeKoreksi,
 } from '../src/lib/services/transactionEngine';
 import { Kejadian, SaldoStok, SaldoTagihan, Mitra } from '../src/types/index';
 import {
@@ -438,6 +449,32 @@ test('Kriteria Penerimaan 5 & 6: Tolak stok negatif dan sinkronisasi saldo trans
   assert.ok(tagihanTokoFinal);
   assert.equal(tagihanTokoFinal.tagihanTerbuka, 0); // Tetap lunas, tidak ada tagihan baru
   assert.equal(tagihanTokoFinal.totalNilaiSeharusnya, 90000); // Nilai seharusnya tidak berubah
+
+  // 5b. Tarik saja (tanpa ganti): 2 bks sisa batch lama kembali ke gudang, tidak ada pengganti
+  await executeTarikGanti({
+    tokoId: 'TOKO-1',
+    namaToko: 'Toko Berkah',
+    batchLamaId: 'BATCH-TEST-001',
+    namaItemLama: 'Kue Bawang Renyah (Plastik 250g)',
+    qtyTarik: 2,
+    statusSisa: 'kembali_ke_gudang',
+    batchBaruId: '',
+    namaItemBaru: '',
+    tglKadaluarsaBaru: '',
+    varianBaruId: '',
+    qtyGanti: 0,
+  });
+  const stoksTarikSaja: SaldoStok[] = JSON.parse(store.get('wm_saldo_stok') || '[]');
+  assert.equal(stoksTarikSaja.find((s) => s.id === 'BATCH-TEST-001_TOKO-1')?.jumlah, 0);
+  assert.equal(stoksTarikSaja.find((s) => s.id === 'BATCH-TEST-001_gudang')?.jumlah, 6); // 4 + 2 kembali
+  assert.equal(stoksTarikSaja.find((s) => s.id === 'BATCH-TEST-002_gudang')?.jumlah, 4); // pengganti tidak berkurang
+  assert.equal(stoksTarikSaja.find((s) => s.id === 'BATCH-TEST-002_TOKO-1')?.jumlah, 4);
+  const evtTarikSaja = (JSON.parse(store.get('wm_kejadian') || '[]') as Kejadian[]).at(-1);
+  assert.equal(evtTarikSaja?.baris.length, 1); // hanya baris tarik
+  const tagihanTarikSaja = (JSON.parse(store.get('wm_saldo_tagihan') || '[]') as SaldoTagihan[]).find(
+    (t) => t.tokoId === 'TOKO-1'
+  );
+  assert.equal(tagihanTarikSaja?.tagihanTerbuka, 0); // tetap tidak ada tagihan baru
 
   // 6. Eksekusi Pencatatan Pengeluaran Operasional (Tahap 4)
   // Uji tolak nominal <= 0
@@ -1147,4 +1184,291 @@ test('Session Expiry & Lifecycle (Batas Maksimal 10 Jam & Pembersihan Saat Brows
   const checkBrowserClosed = validateSession(loginTime + 1000);
   assert.equal(checkBrowserClosed.isValid, false);
   assert.equal(checkBrowserClosed.user, null);
+});
+test('terbilangRupiah mengeja nominal untuk cek salah ketik nol', () => {
+  assert.equal(terbilangRupiah(0), 'nol rupiah');
+  assert.equal(terbilangRupiah(11), 'sebelas rupiah');
+  assert.equal(terbilangRupiah(15), 'lima belas rupiah');
+  assert.equal(terbilangRupiah(110), 'seratus sepuluh rupiah');
+  assert.equal(terbilangRupiah(1000), 'seribu rupiah');
+  assert.equal(terbilangRupiah(15000), 'lima belas ribu rupiah');
+  assert.equal(terbilangRupiah(150000), 'seratus lima puluh ribu rupiah');
+  assert.equal(terbilangRupiah(1500000), 'satu juta lima ratus ribu rupiah');
+  assert.equal(terbilangRupiah(2001250), 'dua juta seribu dua ratus lima puluh rupiah');
+  assert.equal(terbilangRupiah(1000000000), 'satu miliar rupiah');
+});
+
+test('Kolom nominal: ketikan, kursor, tempel, dan hapus melewati titik ribuan', () => {
+  // Simulasi satu ketikan: isi tampil + posisi kursor -> nilai baru + isi tampil + posisi kursor baru
+  const ketik = (mentah: string, kursor: number) => {
+    const h = bacaKetikanRupiah(mentah, kursor);
+    const tampil = h.nilai === null ? '' : formatAngkaRupiah(h.nilai);
+    return { nilai: h.nilai, tampil, kursor: posisiSetelahDigit(tampil, h.kursorDigit) };
+  };
+
+  assert.equal(formatAngkaRupiah(1500000), '1.500.000');
+
+  // Mengetik di ujung: "1.500" + "0" -> "15.000", kursor tetap di ujung
+  assert.deepEqual(ketik('1.5000', 6), { nilai: 15000, tampil: '15.000', kursor: 6 });
+
+  // Menyisip di tengah: kursor setelah "1" pada "1.500", ketik "2" -> "12.500", kursor setelah "12"
+  assert.deepEqual(ketik('12.500', 2), { nilai: 12500, tampil: '12.500', kursor: 2 });
+
+  // Nol di depan dibuang tanpa menggeser kursor ke tempat yang salah
+  assert.deepEqual(ketik('05', 2), { nilai: 5, tampil: '5', kursor: 1 });
+
+  // Kosongkan kolom -> null (belum diisi), bukan 0
+  assert.equal(bacaKetikanRupiah('', 0).nilai, null);
+  assert.equal(bacaKetikanRupiah('0', 1).nilai, 0);
+
+  // Batas digit
+  assert.equal(bacaKetikanRupiah('1234567890123', 13).nilai, 123456789012);
+
+  // Tempel nominal dari aplikasi bank: akhiran sen dibuang, kelompok ribuan tidak
+  assert.equal(bacaTempelRupiah('Rp 1.500.000,00', '', 0, 0).nilai, 1500000);
+  assert.equal(bacaTempelRupiah('1,500,000.00', '', 0, 0).nilai, 1500000);
+  assert.equal(bacaTempelRupiah('1.500', '', 0, 0).nilai, 1500);
+  assert.equal(bacaTempelRupiah('Rp15.000,-', '', 0, 0).nilai, 15000);
+  // Tempel di tengah isi yang sudah ada
+  assert.deepEqual(bacaTempelRupiah('2', '1.500', 1, 1), { nilai: 12500, kursorDigit: 2 });
+  // Tempel menimpa seluruh isi yang terpilih
+  assert.equal(bacaTempelRupiah('75000', '1.500', 0, 5).nilai, 75000);
+
+  // Backspace tepat setelah titik menghapus digit sebelum titik
+  const bs = hapusMelewatiPemisah('12.500', 3, 'kiri');
+  assert.deepEqual(bs, { mentah: '1.500', posisi: 1 });
+  assert.deepEqual(ketik(bs!.mentah, bs!.posisi), { nilai: 1500, tampil: '1.500', kursor: 1 });
+  // Delete tepat sebelum titik menghapus digit sesudah titik
+  const del = hapusMelewatiPemisah('12.500', 2, 'kanan');
+  assert.deepEqual(del, { mentah: '12.00', posisi: 2 });
+  assert.deepEqual(ketik(del!.mentah, del!.posisi), { nilai: 1200, tampil: '1.200', kursor: 3 });
+  // Di sebelah digit: biarkan browser yang menghapus
+  assert.equal(hapusMelewatiPemisah('12.500', 2, 'kiri'), null);
+});
+
+// ---------------- KOREKSI (FR-71) ----------------
+
+const bacaLS = <T,>(store: Map<string, string>, key: string): T[] => JSON.parse(store.get(key) || '[]');
+const jeda = () => new Promise((r) => setTimeout(r, 3));
+
+async function siapkanKoreksi() {
+  const store = setupMockLocalStorage();
+  await executeProduksi({
+    batch: {
+      id: 'BATCH-KOR',
+      produkId: 'P-K',
+      varianId: 'V-K',
+      namaProdukSnapshot: 'Keripik Balado',
+      varianSnapshot: 'Plastik 250g',
+      tglProduksi: '2026-10-01',
+      tglKadaluarsa: '2027-01-01',
+      jumlahAwal: 200,
+      createdAt: Date.now(),
+    },
+  });
+  await jeda();
+  // Salah ketik: 100 bungkus, seharusnya 10. Bayar di awal Rp 300.000.
+  await executeTitip({
+    tokoId: 'TOKO-K',
+    namaToko: 'Warung Bu Ida',
+    items: [
+      { batchId: 'BATCH-KOR', varianId: 'V-K', namaItem: 'Keripik Balado', tglKadaluarsa: '2027-01-01', qty: 100, hargaSnapshot: 15000 },
+    ],
+    modelBayar: 'bayar_di_awal',
+    bayarLangsung: 300000,
+    tanggalWib: '2026-10-05',
+  });
+  await jeda();
+  const titip = bacaLS<Kejadian>(store, 'wm_kejadian').find((k) => k.jenis === 'titip')!;
+  return { store, titip };
+}
+
+test('Koreksi: membatalkan titip mengembalikan stok & tagihan, laporan & audit tetap sinkron', async () => {
+  const { store, titip } = await siapkanKoreksi();
+
+  const sebelum = periksaPembatalan(titip, bacaLS(store, 'wm_kejadian'), bacaLS(store, 'wm_saldo_stok'));
+  assert.equal(sebelum.bisa, true);
+
+  await executeKoreksi({ kejadian: titip, alasan: 'Salah ketik, seharusnya 10 bungkus' });
+
+  const stok = bacaLS<SaldoStok>(store, 'wm_saldo_stok');
+  assert.equal(stok.find((s) => s.id === 'BATCH-KOR_gudang')!.jumlah, 200);
+  assert.equal(stok.find((s) => s.id === 'BATCH-KOR_TOKO-K')!.jumlah, 0);
+
+  const tagihan = bacaLS<SaldoTagihan>(store, 'wm_saldo_tagihan').find((t) => t.tokoId === 'TOKO-K')!;
+  assert.equal(tagihan.totalNilaiSeharusnya, 0);
+  assert.equal(tagihan.totalUangDiterima, 0);
+  assert.equal(tagihan.tagihanTerbuka, 0);
+
+  const semua = bacaLS<Kejadian>(store, 'wm_kejadian');
+  const koreksi = semua.find((k) => k.id === idKoreksi(titip.id))!;
+  assert.equal(koreksi.jenis, 'koreksi');
+  assert.equal(koreksi.koreksiKejadianId, titip.id);
+  assert.equal(koreksi.jenisDikoreksi, 'titip');
+  // Opsi (a): koreksi masuk periode tanggal catatan asal.
+  assert.equal(koreksi.tanggalWib, '2026-10-05');
+  // Catatan asal tetap ada dan tidak berubah.
+  assert.deepEqual(semua.find((k) => k.id === titip.id), titip);
+
+  assert.deepEqual(kejadianEfektif(semua).map((k) => k.jenis), ['produksi']);
+
+  const ringkas = calculateReportSummary(
+    filterKejadianByPeriod(semua, { periodType: 'monthly', dateValue: '2026-10' }),
+    { periodType: 'monthly', dateValue: '2026-10' }
+  );
+  assert.equal(ringkas.totalPemasukanKas, 0);
+  assert.equal(ringkas.totalNilaiSeharusnya, 0);
+
+  const audit = verifyDataIntegrity(semua, stok, bacaLS(store, 'wm_saldo_tagihan'));
+  assert.equal(audit.isSynchronized, true, JSON.stringify(audit.discrepancies));
+
+  // Tidak bisa dibatalkan dua kali.
+  assert.equal(periksaPembatalan(titip, semua, stok).bisa, false);
+  await assert.rejects(() => executeKoreksi({ kejadian: titip, alasan: 'lagi' }), /sudah dibatalkan/);
+  // Catatan koreksi sendiri tidak bisa dibatalkan.
+  await assert.rejects(() => executeKoreksi({ kejadian: koreksi, alasan: 'x' }), /tidak bisa dibatalkan/);
+});
+
+test('Koreksi: ditolak bila barang sudah dipakai catatan sesudahnya, dan menyebut penghalangnya', async () => {
+  const { store, titip } = await siapkanKoreksi();
+  // Titip kedua (sesuai laku, 1 bks) agar barang di toko bisa dihitung ulang.
+  await executeTitip({
+    tokoId: 'TOKO-K',
+    namaToko: 'Warung Bu Ida',
+    items: [
+      { batchId: 'BATCH-KOR', varianId: 'V-K', namaItem: 'Keripik Balado', tglKadaluarsa: '2027-01-01', qty: 1, hargaSnapshot: 15000 },
+    ],
+    modelBayar: 'sesuai_laku',
+    tanggalWib: '2026-10-06',
+  });
+  await jeda();
+  // 60 dari 101 bungkus di toko sudah laku dan dihitung ulang.
+  await executeHitungUlang({
+    tokoId: 'TOKO-K',
+    namaToko: 'Warung Bu Ida',
+    batchId: 'BATCH-KOR',
+    varianId: 'V-K',
+    namaItem: 'Keripik Balado',
+    hargaSnapshot: 15000,
+    qtyLaku: 60,
+    qtySisa: 0,
+    statusSisa: 'kembali_ke_gudang',
+    tanggalWib: '2026-10-12',
+  });
+
+  const semua = bacaLS<Kejadian>(store, 'wm_kejadian');
+  const stok = bacaLS<SaldoStok>(store, 'wm_saldo_stok');
+  const hasil = periksaPembatalan(titip, semua, stok);
+  assert.equal(hasil.bisa, false);
+  assert.ok(!hasil.bisa && hasil.alasan === 'stok_bergerak');
+  if (!hasil.bisa && hasil.alasan === 'stok_bergerak') {
+    assert.equal(hasil.kekurangan[0].ada, 41);
+    assert.equal(hasil.kekurangan[0].perlu, 100);
+    assert.deepEqual(hasil.penghalang.map((k) => k.jenis), ['hitung_ulang']);
+  }
+
+  await assert.rejects(() => executeKoreksi({ kejadian: titip, alasan: 'salah' }), /Belum bisa dibatalkan/);
+  // Penolakan tidak mengubah apa pun.
+  assert.deepEqual(bacaLS(store, 'wm_saldo_stok'), stok);
+  assert.equal(bacaLS<Kejadian>(store, 'wm_kejadian').length, semua.length);
+
+  // Setelah hitung ulang dibatalkan, titip pun bisa dibatalkan.
+  const hitung = semua.find((k) => k.jenis === 'hitung_ulang')!;
+  await executeKoreksi({ kejadian: hitung, alasan: 'Hitungan salah' });
+  await executeKoreksi({ kejadian: titip, alasan: 'Salah ketik' });
+  const akhir = verifyDataIntegrity(
+    bacaLS(store, 'wm_kejadian'),
+    bacaLS(store, 'wm_saldo_stok'),
+    bacaLS(store, 'wm_saldo_tagihan')
+  );
+  assert.equal(akhir.isSynchronized, true, JSON.stringify(akhir.discrepancies));
+  assert.equal(bacaLS<SaldoStok>(store, 'wm_saldo_stok').find((s) => s.id === 'BATCH-KOR_TOKO-K')!.jumlah, 1);
+});
+
+test('Koreksi: membatalkan pembayaran mengembalikan tagihan toko', async () => {
+  const { store } = await siapkanKoreksi();
+  await executePembayaran({ tokoId: 'TOKO-K', namaToko: 'Warung Bu Ida', nominalBayar: 500000, tanggalWib: '2026-10-20' });
+  const bayar = bacaLS<Kejadian>(store, 'wm_kejadian').find((k) => k.jenis === 'pembayaran')!;
+  const sebelum = bacaLS<SaldoTagihan>(store, 'wm_saldo_tagihan')[0].tagihanTerbuka;
+  await executeKoreksi({ kejadian: bayar, alasan: 'Uang belum diterima' });
+  const sesudah = bacaLS<SaldoTagihan>(store, 'wm_saldo_tagihan')[0].tagihanTerbuka;
+  assert.equal(sesudah - sebelum, 500000);
+});
+
+test('Koreksi: pengeluaran yang dibatalkan hilang dari daftar Pengeluaran', async () => {
+  const store = setupMockLocalStorage();
+  await executePengeluaran({ nominal: 50000, kategori: 'Bensin', tanggalWib: '2026-10-02' });
+  await executePengeluaran({ nominal: 75000, kategori: 'Bahan Baku', tanggalWib: '2026-10-02' });
+  const salah = bacaLS<Kejadian>(store, 'wm_kejadian').find((k) => k.nominalUang === 50000)!;
+  await executeKoreksi({ kejadian: salah, alasan: 'Tercatat dua kali' });
+  const tampil = pengeluaranBerlaku(bacaLS(store, 'wm_pengeluaran'), bacaLS(store, 'wm_kejadian'));
+  assert.deepEqual(tampil.map((p) => p.nominal), [75000]);
+});
+
+// ---------------- REKAP TITIPAN ----------------
+test('Rekap titipan: stok per toko tanpa gudang & stok 0, toko perlu tindakan di atas', async () => {
+  const { rekapStokPerToko } = await import('../src/lib/services/rekapTitipan');
+  const t = Date.now();
+  const tgl = (hari: number) => new Date(t + hari * 864e5).toISOString().slice(0, 10);
+  const mitra = (id: string, namaToko: string): Mitra => ({
+    id, namaToko, kontak: '', alamat: '', modelBayarBawaan: 'sesuai_laku', catatan: '', aktif: true, createdAt: t, updatedAt: t,
+  });
+  const stok = (batchId: string, lokasiId: string, jumlah: number, tglKadaluarsa: string): SaldoStok => ({
+    id: `${batchId}_${lokasiId}`, batchId, lokasiId, varianId: 'V', produkId: 'P', namaItemSnapshot: batchId, tglKadaluarsa, jumlah, updatedAt: t,
+  });
+  const hasil = rekapStokPerToko(
+    [
+      stok('B1', 'gudang', 100, tgl(60)),
+      stok('B1', 'A', 20, tgl(60)),
+      stok('B2', 'A', 5, tgl(60)),
+      stok('B1', 'Z', 7, tgl(-2)),
+      stok('B1', 'K', 0, tgl(60)),
+    ],
+    [mitra('A', 'Alfa'), mitra('Z', 'Zulu'), mitra('K', 'Kosong')]
+  );
+  assert.deepEqual(hasil.map((r) => [r.toko.id, r.totalBks, r.adaLewat]), [
+    ['Z', 7, true],
+    ['A', 25, false],
+  ]);
+  assert.deepEqual(
+    rekapStokPerToko([stok('B1', 'A', 20, tgl(60)), stok('B1', 'Z', 7, tgl(60))], [mitra('A', 'Alfa'), mitra('Z', 'Zulu')], 'A').map(
+      (r) => r.toko.id
+    ),
+    ['A']
+  );
+});
+
+test('Rekap titipan: daftar titip per periode & toko, titip dibatalkan tidak ikut total', async () => {
+  const { daftarTitipan } = await import('../src/lib/services/rekapTitipan');
+  const { store } = await siapkanKoreksi(); // titip 100 bks @15.000 bayar 300.000 tgl 2026-10-05
+  await executeTitip({
+    tokoId: 'TOKO-K',
+    namaToko: 'Warung Bu Ida',
+    items: [{ batchId: 'BATCH-KOR', varianId: 'V-K', namaItem: 'Keripik Balado', tglKadaluarsa: '2027-01-01', qty: 10, hargaSnapshot: 15000 }],
+    modelBayar: 'sesuai_laku',
+    tanggalWib: '2026-10-28',
+  });
+  await executeTitip({
+    tokoId: 'TOKO-L',
+    namaToko: 'Toko Lain',
+    items: [{ batchId: 'BATCH-KOR', varianId: 'V-K', namaItem: 'Keripik Balado', tglKadaluarsa: '2027-01-01', qty: 4, hargaSnapshot: 15000 }],
+    modelBayar: 'sesuai_laku',
+    tanggalWib: '2026-09-15',
+  });
+  const salah = bacaLS<Kejadian>(store, 'wm_kejadian').find((k) => k.jenis === 'titip' && k.baris[0].qty === 100)!;
+  await executeKoreksi({ kejadian: salah, alasan: 'Salah ketik' });
+  const semua = bacaLS<Kejadian>(store, 'wm_kejadian');
+
+  const oktober = daftarTitipan(semua, { periode: 'bulan_ini', hariIni: '2026-10-30' });
+  assert.deepEqual(oktober.baris.map((b) => [b.kejadian.tanggalWib, b.bks, b.dibatalkan]), [
+    ['2026-10-28', 10, false],
+    ['2026-10-05', 100, true],
+  ]);
+  assert.deepEqual(oktober.total, { kali: 1, bks: 10, nilai: 150000, uangDiterima: 0 });
+
+  const tigaPuluh = daftarTitipan(semua, { periode: '30_hari', hariIni: '2026-10-30' });
+  assert.deepEqual(tigaPuluh.baris.map((b) => b.kejadian.tanggalWib), ['2026-10-28', '2026-10-05']);
+
+  const semuaLain = daftarTitipan(semua, { periode: 'semua', tokoId: 'TOKO-L', hariIni: '2026-10-30' });
+  assert.deepEqual(semuaLain.total, { kali: 1, bks: 4, nilai: 60000, uangDiterima: 0 });
 });

@@ -15,13 +15,23 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
-import { Plus, Package, Edit, Info, Layers } from 'lucide-react';
+import { KontenDimuat, pesanGagalMuat } from '@/components/ui/AlurTransaksi';
+import { FITUR } from '@/lib/istilah';
+import {
+  Plus,
+  Package,
+  Edit,
+  Info,
+} from 'lucide-react';
 
 export default function KatalogPage() {
   const [produkList, setProdukList] = useState<Produk[]>([]);
   const [varianList, setVarianList] = useState<VarianKemasan[]>([]);
   const [saldoStok, setSaldoStok] = useState<SaldoStok[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [dimuat, setDimuat] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [menyimpan, setMenyimpan] = useState(false);
+  const [simpanError, setSimpanError] = useState<string | null>(null);
 
   // Modal Produk State
   const [isProdukModalOpen, setIsProdukModalOpen] = useState(false);
@@ -37,30 +47,64 @@ export default function KatalogPage() {
   const [isiKemasan, setIsiKemasan] = useState('250 gram');
   const [hargaBawaan, setHargaBawaan] = useState('15000');
 
-  const loadData = async () => {
-    setLoading(true);
+  /** Ambil data dari server; state baru diubah setelah data (atau kegagalan) datang. */
+  const ambilData = async (): Promise<() => void> => {
     try {
       const [p, v, s] = await Promise.all([
         getProdukList(),
         getVarianList(),
         getSaldoStokList('gudang'),
       ]);
-      setProdukList(p);
-      setVarianList(v);
-      setSaldoStok(s);
-    } finally {
-      setLoading(false);
+      return () => {
+        setProdukList(p);
+        setVarianList(v);
+        setSaldoStok(s);
+        setDimuat(true);
+        setLoadError(null);
+      };
+    } catch (e) {
+      console.error(e);
+      return () => {
+        setLoadError(pesanGagalMuat('Katalog produk'));
+      };
     }
   };
 
+  const loadData = async () => {
+    setLoadError(null);
+    (await ambilData())();
+  };
+
   useEffect(() => {
-    loadData();
+    let active = true;
+    (async () => {
+      const terapkan = await ambilData();
+      if (active) terapkan();
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
+
+  const pesanGagalSimpan = (e: unknown) =>
+    e instanceof Error && e.message
+      ? `Belum tersimpan: ${e.message}`
+      : 'Belum tersimpan karena koneksi bermasalah. Isian Anda masih utuh, coba simpan lagi.';
+
+  const tutupProduk = () => {
+    setIsProdukModalOpen(false);
+    setSimpanError(null);
+  };
+
+  const tutupVarian = () => {
+    setIsVarianModalOpen(false);
+    setSimpanError(null);
+  };
 
   // Handler Simpan Produk
   const handleSaveProduk = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!namaProduk.trim()) return;
+    if (!namaProduk.trim() || menyimpan) return;
 
     const id = editingProduk ? editingProduk.id : `PRD-${Date.now()}`;
     const newProduk: Produk = {
@@ -72,7 +116,17 @@ export default function KatalogPage() {
       updatedAt: Date.now(),
     };
 
-    await saveProduk(newProduk);
+    setMenyimpan(true);
+    setSimpanError(null);
+    try {
+      await saveProduk(newProduk);
+    } catch (err) {
+      console.error(err);
+      setSimpanError(pesanGagalSimpan(err));
+      return;
+    } finally {
+      setMenyimpan(false);
+    }
     setIsProdukModalOpen(false);
     setEditingProduk(null);
     setNamaProduk('');
@@ -82,7 +136,7 @@ export default function KatalogPage() {
   // Handler Simpan Varian
   const handleSaveVarian = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedProdukForVarian) return;
+    if (!selectedProdukForVarian || menyimpan) return;
 
     const id = editingVarian ? editingVarian.id : `VAR-${Date.now()}`;
     const newVarian: VarianKemasan = {
@@ -96,7 +150,17 @@ export default function KatalogPage() {
       updatedAt: Date.now(),
     };
 
-    await saveVarian(newVarian);
+    setMenyimpan(true);
+    setSimpanError(null);
+    try {
+      await saveVarian(newVarian);
+    } catch (err) {
+      console.error(err);
+      setSimpanError(pesanGagalSimpan(err));
+      return;
+    } finally {
+      setMenyimpan(false);
+    }
     setIsVarianModalOpen(false);
     setEditingVarian(null);
     setSelectedProdukForVarian(null);
@@ -118,7 +182,7 @@ export default function KatalogPage() {
       {/* Header Halaman */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-900">Katalog Produk & Kemasan</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-900">{FITUR.katalog.nama}</h1>
           <p className="text-xs sm:text-sm text-gray-500">
             Kelola daftar snack, varian kemasan, dan harga standar titip.
           </p>
@@ -130,6 +194,7 @@ export default function KatalogPage() {
             setKategoriProduk('Snack Gurih');
             setIsProdukModalOpen(true);
           }}
+          disabled={!dimuat}
           className="flex items-center gap-2 self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
@@ -146,9 +211,12 @@ export default function KatalogPage() {
       </div>
 
       {/* Daftar Produk */}
-      {loading ? (
-        <div className="text-center py-12 text-gray-400">Memuat katalog...</div>
-      ) : produkList.length === 0 ? (
+      {(!dimuat || loadError) && (
+        <KontenDimuat dimuat={dimuat} error={loadError} teksMemuat="Memuat katalog produk…" onCobaLagi={loadData}>
+          {null}
+        </KontenDimuat>
+      )}
+      {!dimuat ? null : produkList.length === 0 ? (
         <Card className="text-center py-12">
           <Package className="w-12 h-12 text-gray-300 mx-auto mb-3" />
           <h3 className="text-base font-semibold text-gray-800">Belum Ada Produk</h3>
@@ -274,7 +342,7 @@ export default function KatalogPage() {
       {/* MODAL TAMBAH/UBAH PRODUK */}
       <Modal
         isOpen={isProdukModalOpen}
-        onClose={() => setIsProdukModalOpen(false)}
+        onClose={tutupProduk}
         title={editingProduk ? 'Ubah Produk' : 'Tambah Produk Baru'}
       >
         <form onSubmit={handleSaveProduk} className="space-y-4">
@@ -302,15 +370,22 @@ export default function KatalogPage() {
             </select>
           </div>
 
+          {simpanError && (
+            <p role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-xl p-3">
+              {simpanError}
+            </p>
+          )}
+
           <div className="pt-2 flex justify-end gap-2">
             <Button
               type="button"
               variant="outline"
-              onClick={() => setIsProdukModalOpen(false)}
+              onClick={() => tutupProduk()}
+              disabled={menyimpan}
             >
               Batal
             </Button>
-            <Button type="submit">Simpan Produk</Button>
+            <Button type="submit" loading={menyimpan} loadingText="Menyimpan…">Simpan Produk</Button>
           </div>
         </form>
       </Modal>
@@ -318,7 +393,7 @@ export default function KatalogPage() {
       {/* MODAL TAMBAH/UBAH VARIAN KEMASAN */}
       <Modal
         isOpen={isVarianModalOpen}
-        onClose={() => setIsVarianModalOpen(false)}
+        onClose={tutupVarian}
         title={
           editingVarian
             ? `Ubah Varian Kemasan - ${selectedProdukForVarian?.nama}`
@@ -360,15 +435,22 @@ export default function KatalogPage() {
             helper="Harga standar saat pertama kali titip ke toko (bisa disesuaikan di form titip)"
           />
 
+          {simpanError && (
+            <p role="alert" className="text-sm text-red-800 bg-red-50 border border-red-200 rounded-xl p-3">
+              {simpanError}
+            </p>
+          )}
+
           <div className="pt-2 flex justify-end gap-2">
             <Button
               type="button"
               variant="outline"
-              onClick={() => setIsVarianModalOpen(false)}
+              onClick={() => tutupVarian()}
+              disabled={menyimpan}
             >
               Batal
             </Button>
-            <Button type="submit">Simpan Varian</Button>
+            <Button type="submit" loading={menyimpan} loadingText="Menyimpan…">Simpan Varian</Button>
           </div>
         </form>
       </Modal>

@@ -24,6 +24,8 @@ import { getWibDate, formatDateIndo } from '@/lib/utils/date';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { KontenDimuat, pesanGagalMuat } from '@/components/ui/AlurTransaksi';
+import { FITUR } from '@/lib/istilah';
 import {
   TrendingUp,
   TrendingDown,
@@ -53,6 +55,8 @@ export default function LaporanPage() {
   const [auditReport, setAuditReport] = useState<IntegrityReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [dimuat, setDimuat] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [auditing, setAuditing] = useState(false);
   const [lastAuditedTime, setLastAuditedTime] = useState<string>('');
   const [justAudited, setJustAudited] = useState(false);
@@ -76,6 +80,7 @@ export default function LaporanPage() {
   const loadData = async (isManualRefresh = false) => {
     if (isManualRefresh) setRefreshing(true);
     else setLoading(true);
+    setLoadError(null);
 
     try {
       const { k, s, t, m, rep } = await fetchAllData();
@@ -85,6 +90,10 @@ export default function LaporanPage() {
       setMitraList(m);
       setAuditReport(rep);
       setLastAuditedTime(getWibDate().format('HH:mm:ss [WIB]'));
+      setDimuat(true);
+    } catch (e) {
+      console.error(e);
+      setLoadError(pesanGagalMuat('Data laporan'));
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -103,6 +112,10 @@ export default function LaporanPage() {
         setMitraList(m);
         setAuditReport(rep);
         setLastAuditedTime(getWibDate().format('HH:mm:ss [WIB]'));
+        setDimuat(true);
+      } catch (e) {
+        console.error(e);
+        if (active) setLoadError(pesanGagalMuat('Data laporan'));
       } finally {
         if (active) setLoading(false);
       }
@@ -149,6 +162,7 @@ export default function LaporanPage() {
   const handleRunAudit = async () => {
     setAuditing(true);
     setJustAudited(false);
+    setLoadError(null);
 
     try {
       // Delay ergonomis 600ms bersamaan dengan pengambilan data segar
@@ -174,6 +188,9 @@ export default function LaporanPage() {
       setTimeout(() => {
         setJustAudited(false);
       }, 4000);
+    } catch (e) {
+      console.error(e);
+      setLoadError(pesanGagalMuat('Data laporan'));
     } finally {
       setAuditing(false);
     }
@@ -297,7 +314,7 @@ export default function LaporanPage() {
       <div className="print:hidden flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl sm:text-2xl font-bold text-gray-900">Laporan Keuangan & Stok</h1>
+            <h1 className="text-xl sm:text-2xl font-bold text-gray-900">{FITUR.laporan.nama}</h1>
             <Badge variant="blue" size="sm">
               Snapshot Stabil WIB
             </Badge>
@@ -421,6 +438,7 @@ export default function LaporanPage() {
       </Card>
 
       {/* WIDGET STATUS INTEGRITAS BUKU KAS & STOK (PRD Kriteria 6) */}
+      {auditReport && (
       <Card
         className={`p-4 shadow-xs transition-all border ${auditReport?.isSynchronized
             ? 'bg-gradient-to-r from-emerald-50/60 to-white border-emerald-200'
@@ -508,14 +526,20 @@ export default function LaporanPage() {
           </div>
         )}
       </Card>
+      )}
 
       {/* KONTEN LAPORAN UTAMA */}
-      {loading ? (
-        <div className="text-center py-16 text-gray-400 flex flex-col items-center justify-center gap-2">
-          <RefreshCw className="w-6 h-6 animate-spin text-emerald-600 mb-1" />
-          <span className="text-sm font-medium">Mengkalkulasi laporan keuangan...</span>
-        </div>
-      ) : (
+      {(!dimuat || loadError) && (
+        <KontenDimuat
+          dimuat={dimuat}
+          error={loadError}
+          teksMemuat="Menghitung laporan…"
+          onCobaLagi={() => loadData(dimuat)}
+        >
+          {null}
+        </KontenDimuat>
+      )}
+      {!dimuat ? null : (
         <div className="space-y-6">
           {/* 1. METRIK ARUS KAS BERSIH (SUMMARY CARDS) */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -792,7 +816,7 @@ export default function LaporanPage() {
             {/* Rincian Pengeluaran Per Kategori */}
             <Card className="space-y-3 shadow-xs">
               <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
-                <h2 className="text-base font-bold text-gray-900">Rincian Biaya Operasional</h2>
+                <h2 className="text-base font-bold text-gray-900">Rincian Pengeluaran</h2>
                 <Badge variant={summary.totalPengeluaran > 0 ? 'red' : 'gray'} size="sm">
                   {formatRupiah(summary.totalPengeluaran)}
                 </Badge>

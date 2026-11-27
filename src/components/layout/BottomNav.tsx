@@ -3,13 +3,8 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import {
-  LayoutDashboard,
-  PackagePlus,
-  Calculator,
-  Wallet,
-  Menu,
-} from 'lucide-react';
+import { Menu } from 'lucide-react';
+import { FITUR } from '@/lib/istilah';
 
 interface BottomNavProps {
   onOpenMobileMenu: () => void;
@@ -18,18 +13,19 @@ interface BottomNavProps {
 export function BottomNav({ onOpenMobileMenu }: BottomNavProps) {
   const pathname = usePathname();
 
+  // Nama pendek dari daftar istilah bersama; nama lengkapnya dibacakan pembaca layar.
   const navItems = [
-    { label: 'Beranda', href: '/', icon: LayoutDashboard },
-    { label: 'Hitung', href: '/hitung-ulang', icon: Calculator },
-    { label: 'Titip', href: '/titip', icon: PackagePlus, highlight: true },
-    { label: 'Bayar', href: '/pembayaran', icon: Wallet },
+    { ...FITUR.beranda, highlight: false },
+    { ...FITUR.hitungUlang, highlight: false },
+    { ...FITUR.titip, highlight: true },
+    { ...FITUR.pembayaran, highlight: false },
   ];
 
   return (
     <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-gray-200 px-2 py-1 shadow-lg safe-bottom print:hidden">
       <div className="flex items-center justify-around max-w-lg mx-auto">
         {navItems.map((item) => {
-          const Icon = item.icon;
+          const Icon = item.ikon;
           const isActive = pathname === item.href;
 
           if (item.highlight) {
@@ -37,7 +33,8 @@ export function BottomNav({ onOpenMobileMenu }: BottomNavProps) {
               <Link
                 key={item.href}
                 href={item.href}
-                aria-label={item.label}
+                aria-label={item.nama}
+                aria-current={isActive ? 'page' : undefined}
                 className="flex flex-col items-center -mt-5 min-h-[52px] min-w-[52px] justify-center"
               >
                 <div
@@ -48,9 +45,7 @@ export function BottomNav({ onOpenMobileMenu }: BottomNavProps) {
                 >
                   <Icon className="w-6 h-6" />
                 </div>
-                <span className="text-[11px] font-bold text-emerald-700 mt-1">
-                  {item.label}
-                </span>
+                <span className="text-xs font-bold text-emerald-700 mt-1">{item.pendek}</span>
               </Link>
             );
           }
@@ -59,14 +54,15 @@ export function BottomNav({ onOpenMobileMenu }: BottomNavProps) {
             <Link
               key={item.href}
               href={item.href}
-              aria-label={item.label}
+              aria-label={item.nama}
+              aria-current={isActive ? 'page' : undefined}
               className={`flex flex-col items-center justify-center min-h-[48px] min-w-[48px] py-1 px-2.5 rounded-xl transition-all active:scale-95 ${isActive
                 ? 'text-emerald-700 font-extrabold'
-                : 'text-gray-500 hover:text-gray-800'
+                : 'text-gray-600 hover:text-gray-900'
                 }`}
             >
               <Icon className="w-5 h-5 mb-0.5" />
-              <span className="text-[10px] leading-tight">{item.label}</span>
+              <span className="text-xs leading-tight">{item.pendek}</span>
             </Link>
           );
         })}
@@ -74,11 +70,11 @@ export function BottomNav({ onOpenMobileMenu }: BottomNavProps) {
         {/* Tombol Menu Semua Fitur */}
         <button
           onClick={onOpenMobileMenu}
-          aria-label="Buka Semua Menu"
-          className="flex flex-col items-center justify-center min-h-[48px] min-w-[48px] py-1 px-2.5 rounded-xl text-gray-500 hover:text-gray-800 active:scale-95 transition-all"
+          aria-label="Buka menu"
+          className="flex flex-col items-center justify-center min-h-[48px] min-w-[48px] py-1 px-2.5 rounded-xl text-gray-600 hover:text-gray-900 active:scale-95 transition-all"
         >
           <Menu className="w-5 h-5 mb-0.5" />
-          <span className="text-[10px] leading-tight">Menu</span>
+          <span className="text-xs leading-tight">Menu</span>
         </button>
       </div>
     </nav>

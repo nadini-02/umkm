@@ -49,7 +49,7 @@ function InnerAppShell({ children }: { children: React.ReactNode }) {
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full pb-24 md:pb-8 print:p-0 print:pb-0 print:max-w-none print:w-full">
+        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full pb-24 md:pb-8 print:p-0 print:pb-0 print:max-w-none print:w-full">
           {children}
         </main>
       </div>

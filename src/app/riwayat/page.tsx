@@ -8,6 +8,10 @@ import { formatDateIndo, getWibDate } from '@/lib/utils/date';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
+import { KontenDimuat, pesanGagalMuat } from '@/components/ui/AlurTransaksi';
+import { FITUR, LABEL_KEJADIAN } from '@/lib/istilah';
+import { petaPembatalan } from '@/lib/services/koreksi';
+import { StatusKoreksi } from '@/components/ui/StatusKoreksi';
 import {
   History,
   Filter,
@@ -28,21 +32,21 @@ import {
   Wallet,
   Receipt,
   Layers,
-  Trash2,
-  FileText,
-  AlertCircle,
   X,
 } from 'lucide-react';
-import dayjs from 'dayjs';
 
 export default function RiwayatPage() {
   const [kejadianList, setKejadianList] = useState<Kejadian[]>([]);
   const [mitraList, setMitraList] = useState<Mitra[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [dimuat, setDimuat] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Filters
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(() =>
+    typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('id') || ''
+  );
   const [filterJenis, setFilterJenis] = useState<string>('all');
   const [filterToko, setFilterToko] = useState<string>('all');
   const [datePreset, setDatePreset] = useState<'all' | 'today' | '7days' | 'month' | 'custom'>('all');
@@ -53,22 +57,44 @@ export default function RiwayatPage() {
   const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const loadData = async (isManualRefresh = false) => {
-    if (isManualRefresh) setRefreshing(true);
-    else setLoading(true);
-
+  /** Ambil data dari server; state baru diubah setelah data (atau kegagalan) datang. */
+  const ambilData = async (): Promise<() => void> => {
     try {
       const [k, m] = await Promise.all([getKejadianList(), getMitraList()]);
-      setKejadianList(k);
-      setMitraList(m);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+      return () => {
+        setKejadianList(k);
+        setMitraList(m);
+        setDimuat(true);
+        setLoadError(null);
+        setLoading(false);
+        setRefreshing(false);
+      };
+    } catch (e) {
+      console.error(e);
+      return () => {
+        setLoadError(pesanGagalMuat('Riwayat transaksi'));
+        setLoading(false);
+        setRefreshing(false);
+      };
     }
   };
 
+  const loadData = async (isManualRefresh = false) => {
+    if (isManualRefresh) setRefreshing(true);
+    else setLoading(true);
+    setLoadError(null);
+    (await ambilData())();
+  };
+
   useEffect(() => {
-    loadData();
+    let active = true;
+    (async () => {
+      const terapkan = await ambilData();
+      if (active) terapkan();
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleCopyId = (id: string) => {
@@ -102,7 +128,9 @@ export default function RiwayatPage() {
     // 4. Pencarian Teks
     if (searchQuery.trim()) {
       const query = searchQuery.toLowerCase().trim();
-      const matchId = k.id.toLowerCase().includes(query);
+      // Mencari id catatan juga menampilkan catatan Koreksi yang membatalkannya.
+      const matchId =
+        k.id.toLowerCase().includes(query) || (k.koreksiKejadianId || '').toLowerCase().includes(query);
       const matchToko = (k.namaTokoSnapshot || '').toLowerCase().includes(query);
       const matchCatatan = (k.catatan || '').toLowerCase().includes(query);
       const matchItems = k.baris?.some(
@@ -119,23 +147,26 @@ export default function RiwayatPage() {
     return true;
   });
 
-  // Agregasi Ringkasan Finansial untuk Filter Saat Ini
+  // Agregasi Ringkasan Finansial untuk Filter Saat Ini.
+  // Catatan yang dibatalkan dan catatan Koreksinya tidak ikut dijumlahkan.
+  const pembatalan = petaPembatalan(kejadianList);
+  const terhitung = filteredKejadian.filter((k) => k.jenis !== 'koreksi' && !pembatalan.has(k.id));
   const totalTransaksiTerfilter = filteredKejadian.length;
-  const totalKasMasukTerfilter = filteredKejadian
+  const totalKasMasukTerfilter = terhitung
     .filter((k) => k.jenis === 'pembayaran' || (k.jenis === 'titip' && k.nominalUang > 0))
     .reduce((acc, curr) => acc + curr.nominalUang, 0);
 
-  const totalPengeluaranTerfilter = filteredKejadian
+  const totalPengeluaranTerfilter = terhitung
     .filter((k) => k.jenis === 'pengeluaran')
     .reduce((acc, curr) => acc + curr.nominalUang, 0);
 
-  const totalHakTagihTerfilter = filteredKejadian.reduce(
+  const totalHakTagihTerfilter = terhitung.reduce(
     (acc, curr) => acc + (curr.nilaiSeharusnya || 0),
     0
   );
 
   let totalBarangTerbuangQty = 0;
-  filteredKejadian.forEach((k) => {
+  terhitung.forEach((k) => {
     k.baris?.forEach((b) => {
       if (b.statusSisa === 'dibuang') {
         totalBarangTerbuangQty += b.qtySisa || b.qty || 0;
@@ -168,7 +199,7 @@ export default function RiwayatPage() {
       return [
         `"${k.id}"`,
         `"${k.tanggalWib}"`,
-        `"${k.jenis}"`,
+        `"${LABEL_KEJADIAN[k.jenis]}"`,
         `"${k.namaTokoSnapshot || '-'}"`,
         `"${k.modelBayar || '-'}"`,
         `"${itemsStr}"`,
@@ -254,7 +285,7 @@ export default function RiwayatPage() {
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight">
-              Audit Trail & Riwayat Kejadian
+              {FITUR.riwayat.nama}
             </h1>
             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 border border-gray-200">
               Immutable Ledger
@@ -298,6 +329,12 @@ export default function RiwayatPage() {
         </div>
       </div>
 
+      <KontenDimuat
+        dimuat={dimuat}
+        error={loadError}
+        teksMemuat="Memuat riwayat transaksi…"
+        onCobaLagi={() => loadData(dimuat)}
+      >
       {/* KPI METRIC STRIP (BERDASARKAN FILTER AKTIF) */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white p-3.5 rounded-2xl border border-gray-200 shadow-sm">
@@ -346,7 +383,7 @@ export default function RiwayatPage() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-3">
           <div className="flex items-center gap-2 text-xs font-extrabold text-gray-700 uppercase tracking-wider">
             <Filter className="w-4 h-4 text-emerald-600" />
-            <span>Filter Audit Trail</span>
+            <span>Filter Riwayat</span>
           </div>
 
           {isAnyFilterActive && (
@@ -388,12 +425,12 @@ export default function RiwayatPage() {
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs no-scrollbar">
             {[
               { id: 'all', label: 'Semua Transaksi' },
-              { id: 'titip', label: 'Titip Barang' },
-              { id: 'hitung_ulang', label: 'Hitung Ulang' },
-              { id: 'tarik_ganti', label: 'Tarik & Ganti' },
-              { id: 'pembayaran', label: 'Pembayaran' },
-              { id: 'pengeluaran', label: 'Pengeluaran' },
-              { id: 'produksi', label: 'Produksi' },
+              { id: 'titip', label: LABEL_KEJADIAN.titip },
+              { id: 'hitung_ulang', label: LABEL_KEJADIAN.hitung_ulang },
+              { id: 'tarik_ganti', label: LABEL_KEJADIAN.tarik_ganti },
+              { id: 'pembayaran', label: LABEL_KEJADIAN.pembayaran },
+              { id: 'pengeluaran', label: LABEL_KEJADIAN.pengeluaran },
+              { id: 'produksi', label: LABEL_KEJADIAN.produksi },
             ].map((chip) => {
               const isSelected = filterJenis === chip.id;
               return (
@@ -444,7 +481,7 @@ export default function RiwayatPage() {
               <select
                 value={datePreset}
                 onChange={(e) => {
-                  const val = e.target.value as any;
+                  const val = e.target.value as typeof datePreset;
                   setDatePreset(val);
                   if (val !== 'custom') setCustomTanggal('');
                 }}
@@ -481,11 +518,13 @@ export default function RiwayatPage() {
       </Card>
 
       {/* DAFTAR KEJADIAN AUDIT */}
-      {loading ? (
+      {kejadianList.length === 0 ? (
         <Card className="text-center py-16 space-y-3">
-          <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin mx-auto" />
-          <h3 className="text-base font-bold text-gray-800">Memuat Audit Trail...</h3>
-          <p className="text-xs text-gray-400">Sinkronisasi ledger transaksi dari database Cloud</p>
+          <History aria-hidden="true" className="w-12 h-12 text-gray-400 mx-auto mb-1" />
+          <h3 className="text-base font-bold text-gray-800">Belum ada transaksi</h3>
+          <p className="text-sm text-gray-600 max-w-sm mx-auto">
+            Setiap titip, hitung ulang, pembayaran, dan pengeluaran yang Anda simpan akan muncul di sini.
+          </p>
         </Card>
       ) : filteredKejadian.length === 0 ? (
         <Card className="text-center py-16 space-y-3">
@@ -505,11 +544,14 @@ export default function RiwayatPage() {
           {displayedList.map((evt) => {
             const isExpanded = expandedEventId === evt.id;
             const isCopied = copiedId === evt.id;
+            const dibatalkanOleh = pembatalan.get(evt.id);
 
             return (
               <Card
                 key={evt.id}
-                className="p-4 sm:p-5 space-y-3.5 hover:border-gray-300 transition-all bg-white shadow-sm"
+                className={`p-4 sm:p-5 space-y-3.5 hover:border-gray-300 transition-all shadow-sm ${
+                  dibatalkanOleh ? 'bg-gray-50' : 'bg-white'
+                }`}
               >
                 {/* Header Transaksi */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -518,7 +560,7 @@ export default function RiwayatPage() {
                       <Badge variant={getBadgeVariant(evt.jenis)} size="sm">
                         <span className="flex items-center gap-1">
                           {getEventIcon(evt.jenis)}
-                          <span>{evt.jenis.replace('_', ' ')}</span>
+                          <span>{LABEL_KEJADIAN[evt.jenis]}</span>
                         </span>
                       </Badge>
                     </span>
@@ -622,7 +664,8 @@ export default function RiwayatPage() {
                   </p>
 
                   <div className="flex items-center gap-3 shrink-0 self-end sm:self-auto flex-wrap">
-                    {evt.nilaiSeharusnya > 0 && (
+                    {/* Catatan Koreksi tidak menambah uang atau tagihan: angkanya sudah tertulis di catatan asal. */}
+                    {evt.jenis !== 'koreksi' && evt.nilaiSeharusnya > 0 && (
                       <span className="text-gray-700 font-semibold bg-gray-100 px-2.5 py-1 rounded-lg">
                         Hak Tagih:{' '}
                         <span className="font-extrabold text-gray-900">
@@ -638,7 +681,7 @@ export default function RiwayatPage() {
                       </span>
                     )}
 
-                    {evt.nominalUang > 0 && evt.jenis !== 'pengeluaran' && (
+                    {evt.nominalUang > 0 && evt.jenis !== 'pengeluaran' && evt.jenis !== 'koreksi' && (
                       <span className="font-black text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg flex items-center gap-1">
                         <ArrowUpRight className="w-3.5 h-3.5" />
                         <span>+{formatRupiah(evt.nominalUang)}</span>
@@ -646,6 +689,8 @@ export default function RiwayatPage() {
                     )}
                   </div>
                 </div>
+
+                <StatusKoreksi kejadian={evt} pembatalan={dibatalkanOleh} />
 
                 {/* Tombol Rincian Teknis Audit */}
                 <div className="pt-1 flex justify-end">
@@ -661,7 +706,7 @@ export default function RiwayatPage() {
                 {/* Expandable Technical Audit Metadata */}
                 {isExpanded && (
                   <div className="p-3 bg-gray-900 text-gray-100 rounded-xl text-[11px] font-mono space-y-1.5 overflow-x-auto">
-                    <p className="text-emerald-400 font-bold">// Metadata Dokumen Transaksi</p>
+                    <p className="text-emerald-400 font-bold">{'// Metadata Dokumen Transaksi'}</p>
                     <p>ID: {evt.id}</p>
                     <p>Timestamp (Unix): {evt.timestamp} ({new Date(evt.timestamp).toISOString()})</p>
                     <p>Toko ID: {evt.tokoId || 'None (Internal Gudang)'}</p>
@@ -688,6 +733,7 @@ export default function RiwayatPage() {
           )}
         </div>
       )}
+      </KontenDimuat>
     </div>
   );
 }

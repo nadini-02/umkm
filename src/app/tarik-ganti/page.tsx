@@ -1,129 +1,177 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   getMitraList,
   getSaldoStokList,
   getVarianList,
+  getKejadianList,
 } from '@/lib/services/storageService';
 import { executeTarikGanti } from '@/lib/services/transactionEngine';
-import { Mitra, SaldoStok, VarianKemasan } from '@/types';
-import {
-  getWibDate,
-  formatDateIndo,
-  getDaysUntilExpiry,
-  getExpiryStatus,
-} from '@/lib/utils/date';
+import { Mitra, SaldoStok, VarianKemasan, Kejadian } from '@/types';
+import { getWibDate, formatDateIndo } from '@/lib/utils/date';
 import { formatRupiah } from '@/lib/utils/currency';
 import { Card } from '@/components/ui/Card';
-import { Button } from '@/components/ui/Button';
+import { Button, buttonClass } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { Select } from '@/components/ui/Select';
+import { JumlahInput } from '@/components/ui/JumlahInput';
+import { PilihanKartu } from '@/components/ui/PilihanKartu';
 import {
-  RefreshCw,
-  RotateCcw,
-  Trash2,
-  AlertTriangle,
-  CheckCircle2,
-  ArrowRight,
-  Store,
-  Clock,
-  ShieldAlert,
-  ShieldCheck,
-  PackageCheck,
-  Sparkles,
-} from 'lucide-react';
+  BarisRincian,
+  GagalMuat,
+  KosongToko,
+  Memuat,
+  OPSI_TUJUAN_TARIKAN,
+  PanelPeriksa,
+  PanelSelesai,
+  Rincian,
+  fokusIsianBermasalah,
+} from '@/components/ui/AlurTransaksi';
+import {
+  FITUR,
+  TUJUAN_TARIKAN,
+  keteranganKadaluarsa,
+  urutKadaluarsa,
+  type TujuanTarikan,
+} from '@/lib/istilah';
+import { kejadianEfektif } from '@/lib/services/koreksi';
+import { ArrowRight } from 'lucide-react';
+
+type Step = 'isi' | 'periksa' | 'selesai';
+type Pengganti = 'kirim' | 'tarik_saja';
+
+const OPSI_PENGGANTI = [
+  { nilai: 'kirim' as const, judul: 'Kirim pengganti', keterangan: 'Gratis untuk toko' },
+  { nilai: 'tarik_saja' as const, judul: 'Tarik saja', keterangan: 'Tanpa barang pengganti' },
+];
+
+const PESAN_MEMUAT = 'Memuat data stok toko dan gudang…';
+const PESAN_GAGAL_MUAT = 'Data toko dan stok gagal dimuat. Periksa koneksi internet lalu coba lagi.';
+
+interface HasilSimpan {
+  tokoId: string;
+  namaToko: string;
+  namaLama: string;
+  tarik: number;
+  tujuan: TujuanTarikan;
+  namaBaru: string;
+  ganti: number;
+  sisaBatchDiToko: number;
+}
+
+function Kepala() {
+  return (
+    <div>
+      <h1 className="text-2xl font-bold text-gray-900">{FITUR.tarikGanti.nama}</h1>
+      <p className="text-sm text-gray-600 mt-1">
+        Tarik barang kadaluarsa atau rusak dari toko, lalu kirim pengganti dari gudang bila perlu. Tagihan toko tidak
+        berubah.
+      </p>
+    </div>
+  );
+}
 
 function TarikGantiForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
-  const preselectedTokoId = searchParams?.get('tokoId') || '';
+  const urlTokoId = searchParams?.get('tokoId') || '';
+  const urlBatchLamaId = searchParams?.get('batchLamaId') || searchParams?.get('batchId') || '';
 
   const [mitraList, setMitraList] = useState<Mitra[]>([]);
   const [allSaldoStok, setAllSaldoStok] = useState<SaldoStok[]>([]);
   const [varianList, setVarianList] = useState<VarianKemasan[]>([]);
+  const [kejadianList, setKejadianList] = useState<Kejadian[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Form State
-  const [tokoId, setTokoId] = useState(preselectedTokoId);
+  // Tidak ada pilihan otomatis untuk toko, jumlah, maupun tujuan barang tarikan.
+  const [tokoId, setTokoId] = useState('');
   const [batchLamaId, setBatchLamaId] = useState('');
-  const [qtyTarik, setQtyTarik] = useState('5');
-  const [statusSisa, setStatusSisa] = useState<'kembali_ke_gudang' | 'dibuang'>('dibuang');
-
+  const [qtyTarik, setQtyTarik] = useState('');
+  const [statusSisa, setStatusSisa] = useState<TujuanTarikan | null>(null);
+  const [kirimGanti, setKirimGanti] = useState(true);
   const [batchBaruId, setBatchBaruId] = useState('');
-  const [qtyGanti, setQtyGanti] = useState('5');
-  const [tanggalWib, setTanggalWib] = useState(getWibDate().format('YYYY-MM-DD'));
+  const [qtyGanti, setQtyGanti] = useState('');
+  const [gantiDiubah, setGantiDiubah] = useState(false);
+  const todayWib = getWibDate().format('YYYY-MM-DD');
+  const [tanggalWib, setTanggalWib] = useState(todayWib);
   const [catatan, setCatatan] = useState('');
 
+  const [step, setStep] = useState<Step>('isi');
+  const [showErrors, setShowErrors] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [hasil, setHasil] = useState<HasilSimpan | null>(null);
 
-  const pickDefaultBatchLama = (stoks: SaldoStok[], targetTokoId: string) => {
-    const tokoStoks = stoks.filter((s) => s.lokasiId === targetTokoId && s.jumlah > 0);
-    if (tokoStoks.length > 0) {
-      const expiredFirst = [...tokoStoks].sort(
-        (a, b) => getDaysUntilExpiry(a.tglKadaluarsa) - getDaysUntilExpiry(b.tglKadaluarsa)
-      );
-      const defaultQty = Math.min(expiredFirst[0].jumlah, 5);
-      setBatchLamaId(expiredFirst[0].batchId);
-      setQtyTarik(String(defaultQty));
-      setQtyGanti(String(defaultQty));
-    } else {
-      setBatchLamaId('');
-      setQtyTarik('0');
-      setQtyGanti('0');
-    }
+  const formRef = useRef<HTMLFormElement>(null);
+
+  // ---------- Pemilihan ----------
+  const stokGudangDari = (stokList: SaldoStok[], exceptBatch: string) =>
+    urutKadaluarsa(
+      stokList.filter(
+        (s) =>
+          s.lokasiId === 'gudang' &&
+          s.jumlah > 0 &&
+          s.batchId !== exceptBatch &&
+          !keteranganKadaluarsa(s.tglKadaluarsa).lewat
+      )
+    );
+
+  /** Pengganti awal: batch gudang dengan varian yang sama dan kadaluarsa paling dekat (yang belum lewat). */
+  const pilihPenggantiAwal = (stokList: SaldoStok[], lama: SaldoStok | undefined) => {
+    const kandidat = stokGudangDari(stokList, lama?.batchId || '');
+    const sama = lama?.varianId ? kandidat.find((s) => s.varianId === lama.varianId) : undefined;
+    setBatchBaruId(sama?.batchId || '');
+    setKirimGanti(kandidat.length > 0);
   };
 
-  const applyFetchedData = (
-    activeMitra: Mitra[],
-    s: SaldoStok[],
-    v: VarianKemasan[],
-    initialTokoId: string
-  ) => {
-    setMitraList(activeMitra);
+  const pilihBatchLama = (stokList: SaldoStok[], id: string, targetToko: string) => {
+    setBatchLamaId(id);
+    setQtyTarik('');
+    setQtyGanti('');
+    setGantiDiubah(false);
+    setStatusSisa(null);
+    setShowErrors(false);
+    const lama = stokList.find((s) => s.batchId === id && s.lokasiId === targetToko);
+    pilihPenggantiAwal(stokList, lama);
+  };
+
+  const pilihToko = (stokList: SaldoStok[], id: string, preferBatch = '') => {
+    setTokoId(id);
+    const stokToko = stokList.filter((s) => s.lokasiId === id && s.jumlah > 0);
+    const awal =
+      preferBatch && stokToko.some((s) => s.batchId === preferBatch)
+        ? preferBatch
+        : stokToko.length === 1
+          ? stokToko[0].batchId
+          : '';
+    pilihBatchLama(stokList, awal, id);
+  };
+
+  // ---------- Muat data ----------
+  const fetchData = () =>
+    Promise.all([getMitraList(), getSaldoStokList(), getVarianList(), getKejadianList()]);
+
+  const applyData = ([m, s, v, k]: Awaited<ReturnType<typeof fetchData>>, targetToko: string, preferBatch: string) => {
+    setMitraList(m);
     setAllSaldoStok(s);
     setVarianList(v);
-    if (initialTokoId) {
-      setTokoId(initialTokoId);
-      pickDefaultBatchLama(s, initialTokoId);
-    } else {
-      pickDefaultBatchLama(s, '');
-    }
-    const gudangStoks = s.filter((item) => item.lokasiId === 'gudang' && item.jumlah > 0);
-    setBatchBaruId(gudangStoks.length > 0 ? gudangStoks[0].batchId : '');
-  };
-
-  const fetchTarikGantiData = async () => {
-    const [m, s, v] = await Promise.all([
-      getMitraList(),
-      getSaldoStokList(),
-      getVarianList(),
-    ]);
-    const activeMitra = m.filter((item) => item.aktif);
-    const initialTokoId = preselectedTokoId || (activeMitra.length > 0 ? activeMitra[0].id : '');
-    return { activeMitra, s, v, initialTokoId };
-  };
-
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      const { activeMitra, s, v, initialTokoId } = await fetchTarikGantiData();
-      applyFetchedData(activeMitra, s, v, initialTokoId);
-    } finally {
-      setLoading(false);
-    }
+    // Harga titip terakhir diambil dari catatan yang masih berlaku, bukan yang sudah dibatalkan.
+    setKejadianList(kejadianEfektif(k));
+    if (targetToko && m.some((item) => item.id === targetToko)) pilihToko(s, targetToko, preferBatch);
   };
 
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const { activeMitra, s, v, initialTokoId } = await fetchTarikGantiData();
-        if (!active) return;
-        applyFetchedData(activeMitra, s, v, initialTokoId);
+        const data = await fetchData();
+        if (active) applyData(data, urlTokoId, urlBatchLamaId);
+      } catch (e) {
+        console.error(e);
+        if (active) setLoadError(PESAN_GAGAL_MUAT);
       } finally {
         if (active) setLoading(false);
       }
@@ -131,530 +179,507 @@ function TarikGantiForm() {
     return () => {
       active = false;
     };
+    // fetchData/applyData hanya memakai setter state yang stabil
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preselectedTokoId]);
+  }, [urlTokoId, urlBatchLamaId]);
 
-  const handleTokoChange = (newTokoId: string) => {
-    setTokoId(newTokoId);
-    pickDefaultBatchLama(allSaldoStok, newTokoId);
+  const loadData = async (keepTokoId: string) => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      applyData(await fetchData(), keepTokoId, '');
+    } catch (e) {
+      console.error(e);
+      setLoadError(PESAN_GAGAL_MUAT);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  // Stok di toko terpilih (untuk ditarik)
-  const stokDiToko = allSaldoStok.filter((s) => s.lokasiId === tokoId && s.jumlah > 0);
-  // Stok di gudang (untuk barang pengganti)
-  const stokDiGudang = allSaldoStok.filter((s) => s.lokasiId === 'gudang' && s.jumlah > 0);
+  // ---------- Data turunan ----------
+  const tokoPilihan = mitraList.filter((m) => m.aktif || m.id === tokoId);
+  const stokTotalToko = (id: string) =>
+    allSaldoStok.filter((s) => s.lokasiId === id && s.jumlah > 0).reduce((n, s) => n + s.jumlah, 0);
 
   const selectedToko = mitraList.find((m) => m.id === tokoId);
-  const selectedItemLama = stokDiToko.find((s) => s.batchId === batchLamaId);
-  const selectedItemBaru = stokDiGudang.find((s) => s.batchId === batchBaruId);
+  const stokDiToko = urutKadaluarsa(allSaldoStok.filter((s) => s.lokasiId === tokoId && s.jumlah > 0));
+  const itemLama = stokDiToko.find((s) => s.batchId === batchLamaId);
+  const kadLama = itemLama ? keteranganKadaluarsa(itemLama.tglKadaluarsa) : null;
 
-  const numTarik = parseInt(qtyTarik, 10) || 0;
-  const numGanti = parseInt(qtyGanti, 10) || 0;
+  const stokGudang = stokGudangDari(allSaldoStok, batchLamaId);
+  const itemBaru = stokGudang.find((s) => s.batchId === batchBaruId);
+  const adaGanti = kirimGanti && stokGudang.length > 0;
 
-  // Analisis kadaluarsa barang lama
-  const expiryDiff = selectedItemLama ? getDaysUntilExpiry(selectedItemLama.tglKadaluarsa) : 0;
-  const expiryStatus = selectedItemLama ? getExpiryStatus(selectedItemLama.tglKadaluarsa) : 'safe';
+  const tarik = qtyTarik === '' ? 0 : parseInt(qtyTarik, 10);
+  const ganti = adaGanti ? (qtyGanti === '' ? 0 : parseInt(qtyGanti, 10)) : 0;
+  const sisaLamaDiToko = (itemLama?.jumlah ?? 0) - tarik;
+  const sisaBaruDiGudang = (itemBaru?.jumlah ?? 0) - ganti;
 
-  // Lookup harga bawaan varian untuk estimasi kerugian waste
-  const matchedVarian = varianList.find((v) => v.id === selectedItemLama?.varianId);
-  const hppPerUnit = matchedVarian?.hargaBawaan || 0;
-  const estimasiWaste = numTarik * hppPerUnit;
+  // Nilai barang dibuang memakai harga saat titip (PRD: nilai menurut harga saat itu), bukan harga katalog terkini.
+  const harga = (() => {
+    if (!itemLama) return { nilai: 0, sumber: 'tidak_ada' as const };
+    const titip = kejadianList.find(
+      (k) => k.jenis === 'titip' && k.tokoId === tokoId && k.baris.some((b) => b.batchId === itemLama.batchId)
+    );
+    const baris = titip?.baris.find((b) => b.batchId === itemLama.batchId);
+    if (baris && baris.hargaSnapshot > 0) return { nilai: baris.hargaSnapshot, sumber: 'titip' as const };
+    const varian = varianList.find((v) => v.id === itemLama.varianId);
+    if (varian && varian.hargaBawaan > 0) return { nilai: varian.hargaBawaan, sumber: 'katalog' as const };
+    return { nilai: 0, sumber: 'tidak_ada' as const };
+  })();
+  const nilaiDibuang = statusSisa === 'dibuang' ? tarik * harga.nilai : 0;
 
-  // Cek ketersediaan stok pengganti di gudang
-  const stokGudangTersedia = selectedItemBaru?.jumlah || 0;
-  const sisaGudangSetelahnya = stokGudangTersedia - numGanti;
-  const isStokGudangKurang = numGanti > stokGudangTersedia;
-  const isStokTokoKurang = selectedItemLama ? numTarik > selectedItemLama.jumlah : false;
+  // ---------- Validasi ----------
+  const errors: Record<string, string> = {};
+  if (!selectedToko) errors.toko = 'Pilih toko tempat barang ditarik.';
+  else if (!itemLama && stokDiToko.length > 0) errors.lama = 'Pilih batch yang ditarik.';
+  if (itemLama) {
+    if (tarik <= 0) errors.tarik = 'Isi jumlah yang ditarik.';
+    else if (tarik > itemLama.jumlah) errors.tarik = `Di toko hanya ada ${itemLama.jumlah} bks batch ini.`;
+    if (!statusSisa) errors.tujuan = 'Pilih: kembali ke gudang atau dibuang.';
+    if (adaGanti) {
+      if (!itemBaru) errors.baru = 'Pilih batch pengganti, atau pilih "Tarik saja".';
+      else if (ganti <= 0) errors.ganti = 'Isi jumlah pengganti, atau pilih "Tarik saja".';
+      else if (ganti > itemBaru.jumlah) errors.ganti = `Di gudang hanya ada ${itemBaru.jumlah} bks batch ini.`;
+    }
+  }
+  if (!tanggalWib) errors.tanggal = 'Isi tanggal.';
+  else if (tanggalWib > todayWib) errors.tanggal = 'Tanggal tidak boleh di masa depan.';
+  const formValid = Object.keys(errors).length === 0;
+  const err = (key: string) => (showErrors ? errors[key] : undefined);
 
-  // Handle Input Perubahan Jumlah Tarik (Auto 1:1 Sync)
-  const handleQtyTarikChange = (val: string) => {
-    setQtyTarik(val);
-    setQtyGanti(val); // default auto-sync 1:1
+  // ---------- Aksi ----------
+  const handleQtyTarik = (v: string) => {
+    setQtyTarik(v);
+    if (!gantiDiubah) setQtyGanti(v); // pengganti mengikuti 1:1 sampai diubah sendiri
   };
 
-  // Preset: Tarik Semua Stok Batch Ini di Toko
-  const handleTarikSemua = () => {
-    if (!selectedItemLama) return;
-    const maxQty = selectedItemLama.jumlah;
-    setQtyTarik(String(maxQty));
-    setQtyGanti(String(maxQty));
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handlePeriksa = (e: React.FormEvent) => {
     e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
+    setShowErrors(true);
+    setSubmitError(null);
+    if (formValid) setStep('periksa');
+    else fokusIsianBermasalah(formRef.current);
+  };
 
-    if (!selectedToko) {
-      setErrorMsg('Pilih toko mitra!');
-      return;
-    }
-
-    if (!selectedItemLama) {
-      setErrorMsg('Pilih barang lama di toko yang akan ditarik!');
-      return;
-    }
-
-    if (!selectedItemBaru) {
-      setErrorMsg('Pilih barang baru di gudang sebagai pengganti!');
-      return;
-    }
-
-    if (numTarik <= 0 || numGanti <= 0) {
-      setErrorMsg('Jumlah tarik dan ganti harus lebih besar dari 0!');
-      return;
-    }
-
-    if (numTarik > selectedItemLama.jumlah) {
-      setErrorMsg(
-        `Stok lama di toko hanya ada ${selectedItemLama.jumlah} bungkus (diminta tarik: ${numTarik})!`
-      );
-      return;
-    }
-
-    if (numGanti > selectedItemBaru.jumlah) {
-      setErrorMsg(
-        `Stok pengganti di gudang hanya ada ${selectedItemBaru.jumlah} bungkus (diminta ganti: ${numGanti})!`
-      );
-      return;
-    }
-
+  const handleSimpan = async () => {
+    if (!selectedToko || !itemLama || !statusSisa || !formValid || submitting) return;
     setSubmitting(true);
+    setSubmitError(null);
     try {
-      const hargaLama = hppPerUnit || 0;
       await executeTarikGanti({
         tokoId: selectedToko.id,
         namaToko: selectedToko.namaToko,
-        batchLamaId: selectedItemLama.batchId,
-        namaItemLama: selectedItemLama.namaItemSnapshot,
-        qtyTarik: numTarik,
+        batchLamaId: itemLama.batchId,
+        namaItemLama: itemLama.namaItemSnapshot,
+        qtyTarik: tarik,
         statusSisa,
-        batchBaruId: selectedItemBaru.batchId,
-        namaItemBaru: selectedItemBaru.namaItemSnapshot,
-        tglKadaluarsaBaru: selectedItemBaru.tglKadaluarsa,
-        varianBaruId: selectedItemBaru.varianId,
-        qtyGanti: numGanti,
-        hargaSnapshotLama: hargaLama,
+        batchBaruId: adaGanti && itemBaru ? itemBaru.batchId : '',
+        namaItemBaru: adaGanti && itemBaru ? itemBaru.namaItemSnapshot : '',
+        tglKadaluarsaBaru: adaGanti && itemBaru ? itemBaru.tglKadaluarsa : '',
+        varianBaruId: adaGanti && itemBaru ? itemBaru.varianId : '',
+        qtyGanti: ganti,
+        hargaSnapshotLama: harga.nilai,
         tanggalWib,
-        catatan: catatan.trim() || '',
+        catatan: catatan.trim(),
       });
-
-      setSuccessMsg(
-        `Berhasil menukar ${numTarik} bks barang lama dengan ${numGanti} bks batch baru di ${selectedToko.namaToko}!`
+      setHasil({
+        tokoId: selectedToko.id,
+        namaToko: selectedToko.namaToko,
+        namaLama: itemLama.namaItemSnapshot,
+        tarik,
+        tujuan: statusSisa,
+        namaBaru: adaGanti && itemBaru ? itemBaru.namaItemSnapshot : '',
+        ganti,
+        sisaBatchDiToko: stokDiToko.filter((s) => s.batchId !== itemLama.batchId).length + (sisaLamaDiToko > 0 ? 1 : 0),
+      });
+      setStep('selesai');
+    } catch (e: unknown) {
+      const pesan = e instanceof Error ? e.message : '';
+      setSubmitError(
+        pesan ? `Belum tersimpan: ${pesan}` : 'Belum tersimpan karena koneksi bermasalah. Isian Anda masih utuh, coba lagi.'
       );
-
-      // Refresh data stok lokal
-      await loadData();
-    } catch (err: unknown) {
-      if (err instanceof Error) {
-        setErrorMsg(err.message);
-      } else {
-        setErrorMsg('Gagal memproses penukaran barang.');
-      }
     } finally {
       setSubmitting(false);
     }
   };
 
-  if (loading) {
+  const handleLagi = async () => {
+    const id = hasil?.tokoId || '';
+    setHasil(null);
+    setCatatan('');
+    setStep('isi');
+    await loadData(id);
+  };
+
+  // ---------- Render ----------
+  if (loading && mitraList.length === 0 && !loadError) {
     return (
-      <div className="flex flex-col items-center justify-center py-16 space-y-3">
-        <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin" />
-        <p className="text-sm text-gray-500 font-medium">Memuat data stok toko & gudang...</p>
+      <div className="max-w-xl mx-auto space-y-6">
+        <Kepala />
+        <Memuat teks={PESAN_MEMUAT} />
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="max-w-xl mx-auto space-y-6">
+        <Kepala />
+        <GagalMuat pesan={loadError} onCobaLagi={() => loadData(tokoId)} />
       </div>
     );
   }
 
   return (
-    <div className="max-w-xl mx-auto space-y-6 pb-12">
-      {/* Header */}
-      <div>
-        <div className="flex items-center gap-2 text-emerald-700 font-bold text-xs uppercase tracking-wider mb-1">
-          <RefreshCw className="w-4 h-4" />
-          <span>Penggantian Barang Toko</span>
-        </div>
-        <h1 className="text-2xl font-bold text-gray-900">Tarik & Ganti Barang</h1>
-        <p className="text-xs text-gray-500 mt-1 leading-relaxed">
-          Tarik produk kadaluarsa dari toko dan berikan batch pengganti dari gudang. Transaksi cuma-cuma tanpa membebani saldo tagihan mitra (PRD 5.2).
-        </p>
-      </div>
+    <div className="max-w-xl mx-auto space-y-6">
+      <Kepala />
 
-      {successMsg && (
-        <div className="p-4 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-2xl text-sm space-y-3 shadow-xs">
-          <div className="flex items-start gap-2.5">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold text-emerald-900">{successMsg}</p>
-              <p className="text-xs text-emerald-700 mt-0.5">
-                Stok toko dan gudang telah disinkronkan secara atomik.
-              </p>
-            </div>
-          </div>
-          <div className="flex gap-2 pt-1 border-t border-emerald-200/60">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => router.push('/')}
-              className="text-xs bg-white text-emerald-800 hover:bg-emerald-100"
-            >
-              Ke Dashboard
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setSuccessMsg(null);
-                setCatatan('');
-              }}
-              className="text-xs bg-white text-emerald-800 hover:bg-emerald-100"
-            >
-              Tukar Barang Lain
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div className="p-4 bg-red-50 text-red-800 border border-red-200 rounded-2xl text-sm flex items-center gap-2.5">
-          <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
-          <span className="font-medium">{errorMsg}</span>
-        </div>
-      )}
-
-      {/* Pilih Toko Mitra */}
-      <Card className="space-y-3 border-gray-200 shadow-xs">
-        <div className="flex items-center justify-between">
-          <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider">
-            Pilih Toko Mitra
-          </label>
-          {selectedToko && (
-            <span
-              className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                selectedToko.modelBayarBawaan === 'bayar_di_awal'
-                  ? 'bg-blue-100 text-blue-800'
-                  : 'bg-amber-100 text-amber-800'
-              }`}
-            >
-              {selectedToko.modelBayarBawaan === 'bayar_di_awal'
-                ? 'Bayar di Awal'
-                : 'Sesuai Laku (Konsinyasi)'}
-            </span>
-          )}
-        </div>
-        <div className="relative">
-          <Store className="w-5 h-5 text-gray-400 absolute left-3.5 top-3.5" />
-          <select
-            value={tokoId}
-            onChange={(e) => handleTokoChange(e.target.value)}
-            className="w-full pl-11 pr-4 py-3 bg-white border border-gray-300 rounded-xl text-base font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          >
-            {mitraList.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.namaToko} {m.alamat ? `- ${m.alamat}` : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-      </Card>
-
-      {stokDiToko.length === 0 ? (
-        <Card className="text-center py-10 px-4 space-y-3 border-dashed border-2 border-gray-200">
-          <div className="w-12 h-12 rounded-full bg-gray-100 flex items-center justify-center mx-auto text-gray-400">
-            <Store className="w-6 h-6" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-gray-800">Tidak Ada Stok di Toko Ini</h3>
-            <p className="text-xs text-gray-500 max-w-sm mx-auto mt-1">
-              Toko {selectedToko?.namaToko || 'terpilih'} saat ini belum memiliki saldo stok barang yang bisa ditarik.
-            </p>
-          </div>
-          <Link
-            href={`/titip?tokoId=${tokoId}`}
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200"
-          >
-            <span>Titipkan Barang Baru</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </Card>
-      ) : stokDiGudang.length === 0 ? (
-        <Card className="text-center py-10 px-4 space-y-3 border-dashed border-2 border-amber-200 bg-amber-50/30">
-          <div className="w-12 h-12 rounded-full bg-amber-100 flex items-center justify-center mx-auto text-amber-700">
-            <AlertTriangle className="w-6 h-6" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold text-amber-900">Stok Gudang Kosong</h3>
-            <p className="text-xs text-amber-700 max-w-sm mx-auto mt-1">
-              Tidak ada stok barang baru di gudang untuk diberikan sebagai pengganti. Silakan input batch produksi terlebih dahulu.
-            </p>
-          </div>
-          <Link
-            href="/batch"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:text-emerald-800 bg-white px-3 py-1.5 rounded-lg border border-emerald-300 shadow-xs"
-          >
-            <span>Input Batch Produksi</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </Card>
-      ) : (
-        <form onSubmit={handleSubmit} className="space-y-5">
-          {/* 1. BARANG LAMA DITARIK DARI TOKO */}
-          <Card className="space-y-4 border-rose-200 bg-gradient-to-b from-rose-50/40 to-white shadow-xs">
-            <div className="flex items-center justify-between border-b border-rose-100 pb-2.5">
-              <div className="flex items-center gap-2">
-                <span className="w-5 h-5 rounded-full bg-rose-600 text-white text-[11px] font-black flex items-center justify-center">
-                  1
-                </span>
-                <h3 className="text-xs font-bold text-rose-950 uppercase tracking-wider">
-                  Barang Lama yang Ditarik
-                </h3>
-              </div>
-              {selectedItemLama && (
-                <button
-                  type="button"
-                  onClick={handleTarikSemua}
-                  className="text-[11px] font-bold text-rose-700 hover:text-rose-800 bg-rose-100/70 hover:bg-rose-100 px-2.5 py-1 rounded-md transition-colors flex items-center gap-1"
-                >
-                  <Sparkles className="w-3 h-3" />
-                  <span>Tarik Semua ({selectedItemLama.jumlah} bks)</span>
-                </button>
+      {step === 'selesai' && hasil && (
+        <PanelSelesai
+          judul={`Tersimpan untuk ${hasil.namaToko}`}
+          keterangan="Tagihan toko tidak berubah."
+          aksi={
+            <>
+              {hasil.sisaBatchDiToko > 0 && (
+                <Button size="lg" onClick={handleLagi}>
+                  Tarik barang lain di toko ini
+                </Button>
               )}
-            </div>
+              <Link href={`/mitra/${hasil.tokoId}`} className={buttonClass({ variant: 'outline', size: 'lg' })}>
+                Lihat detail toko
+              </Link>
+              <Link href={FITUR.beranda.href} className={buttonClass({ variant: 'ghost', size: 'lg' })}>
+                Selesai, ke beranda
+              </Link>
+            </>
+          }
+        >
+          <Rincian>
+            <BarisRincian label="Ditarik">
+              {hasil.tarik} bks {hasil.namaLama} → {TUJUAN_TARIKAN[hasil.tujuan]}
+            </BarisRincian>
+            <BarisRincian label="Pengganti">
+              {hasil.ganti > 0 ? `${hasil.ganti} bks ${hasil.namaBaru}` : 'tidak ada'}
+            </BarisRincian>
+          </Rincian>
+        </PanelSelesai>
+      )}
 
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                Pilih Batch Barang di Toko
-              </label>
-              <select
-                value={batchLamaId}
-                onChange={(e) => setBatchLamaId(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-white border border-gray-300 rounded-xl text-sm font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-rose-400"
-              >
-                {stokDiToko.map((s) => {
-                  const diff = getDaysUntilExpiry(s.tglKadaluarsa);
-                  const isExp = diff < 0;
-                  const isSoon = diff >= 0 && diff <= 14;
-                  return (
-                    <option key={s.batchId} value={s.batchId}>
-                      {isExp ? '⚠️ [KADALUARSA] ' : isSoon ? '⏳ [SEGERA EXP] ' : ''}
-                      {s.namaItemSnapshot} ({s.batchId}) - Exp: {formatDateIndo(s.tglKadaluarsa)} - Ada: {s.jumlah} bks
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
+      {step === 'periksa' && selectedToko && itemLama && statusSisa && (
+        <PanelPeriksa
+          peringatan="Catatan yang sudah disimpan tidak bisa dihapus."
+          error={submitError}
+          pemulihan={
+            <button
+              type="button"
+              onClick={() => {
+                setStep('isi');
+                loadData(tokoId);
+              }}
+              className="font-semibold underline underline-offset-2"
+            >
+              Muat ulang stok toko ini
+            </button>
+          }
+          onUbah={() => setStep('isi')}
+          onSimpan={handleSimpan}
+          menyimpan={submitting}
+        >
+          <Rincian>
+            <BarisRincian label="Toko">{selectedToko.namaToko}</BarisRincian>
+            <BarisRincian label="Ditarik">
+              {tarik} bks {itemLama.namaItemSnapshot}
+              <span className="block text-xs font-normal text-gray-600">{kadLama?.teks}</span>
+            </BarisRincian>
+            <BarisRincian
+              label="Dibawa ke"
+              nilaiClassName={statusSisa === 'dibuang' ? 'font-bold text-rose-700' : 'font-semibold text-gray-900'}
+            >
+              {TUJUAN_TARIKAN[statusSisa]}
+            </BarisRincian>
+            {nilaiDibuang > 0 && (
+              <BarisRincian label="Nilai barang dibuang" nilaiClassName="font-semibold text-rose-700">
+                {formatRupiah(nilaiDibuang)}
+              </BarisRincian>
+            )}
+            <BarisRincian label="Pengganti dikirim">
+              {ganti > 0 && itemBaru ? (
+                <>
+                  {ganti} bks {itemBaru.namaItemSnapshot}
+                  <span className="block text-xs font-normal text-gray-600">
+                    {keteranganKadaluarsa(itemBaru.tglKadaluarsa).teks}
+                  </span>
+                </>
+              ) : (
+                'tidak ada (tarik saja)'
+              )}
+            </BarisRincian>
+            <BarisRincian label="Batch lama tersisa di toko">{sisaLamaDiToko} bks</BarisRincian>
+            <BarisRincian label="Tanggal">{formatDateIndo(tanggalWib, 'dddd, D MMM YYYY')}</BarisRincian>
+            {catatan.trim() && (
+              <BarisRincian label="Catatan" nilaiClassName="text-gray-900">
+                {catatan.trim()}
+              </BarisRincian>
+            )}
+            <BarisRincian label="Tagihan toko" nilaiClassName="font-semibold text-emerald-800">
+              tidak berubah
+            </BarisRincian>
+          </Rincian>
+        </PanelPeriksa>
+      )}
 
-            {/* Status Masa Simpan & Detail Batch Lama */}
-            {selectedItemLama && (
-              <div className="p-3 bg-white/80 border border-rose-200 rounded-xl space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-gray-500 font-medium">Status Masa Simpan:</span>
-                  {expiryStatus === 'expired' ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300">
-                      <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
-                      <span>Kadaluarsa ({Math.abs(expiryDiff)} hari lalu)</span>
-                    </span>
-                  ) : expiryStatus === 'near_expiry' ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300">
-                      <Clock className="w-3.5 h-3.5 text-amber-600" />
-                      <span>Segera Kadaluarsa ({expiryDiff === 0 ? 'Hari ini' : `${expiryDiff} hari lagi`})</span>
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Masih Layak ({expiryDiff} hari lagi)</span>
-                    </span>
+      {step === 'isi' && (
+        <form ref={formRef} onSubmit={handlePeriksa} noValidate className="space-y-5">
+          <Card className="space-y-4">
+            {tokoPilihan.length === 0 ? (
+              <KosongToko sebelum="menarik barang" />
+            ) : (
+              <div>
+                <Select
+                  id="tg-toko"
+                  label="Toko"
+                  value={tokoId}
+                  onChange={(e) => pilihToko(allSaldoStok, e.target.value)}
+                  error={err('toko')}
+                >
+                  <option value="">Pilih toko…</option>
+                  {tokoPilihan.map((m) => {
+                    const n = stokTotalToko(m.id);
+                    return (
+                      <option key={m.id} value={m.id}>
+                        {m.namaToko} · {n > 0 ? `${n} bks` : 'kosong'}
+                        {m.modelBayarBawaan === 'sesuai_laku' ? ' · sesuai laku' : ''}
+                      </option>
+                    );
+                  })}
+                </Select>
+                {selectedToko?.modelBayarBawaan === 'sesuai_laku' && (
+                  <p className="mt-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                    Toko ini biasanya bayar sesuai laku. Untuk titipan sesuai laku, tarik barang lewat{' '}
+                    <Link href={`${FITUR.hitungUlang.href}?tokoId=${selectedToko.id}`} className="font-semibold underline">
+                      {FITUR.hitungUlang.nama}
+                    </Link>{' '}
+                    agar barang yang laku ikut ditagih. Halaman ini untuk titipan yang sudah dibayar di awal.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {selectedToko && stokDiToko.length === 0 && (
+              <div className="p-4 bg-gray-50 rounded-xl text-center text-sm text-gray-700 space-y-1">
+                <p>Tidak ada barang titipan di {selectedToko.namaToko}.</p>
+                <Link
+                  href={`${FITUR.titip.href}?tokoId=${selectedToko.id}`}
+                  className="font-semibold text-emerald-700 underline underline-offset-2"
+                >
+                  Titip barang ke toko ini
+                </Link>
+              </div>
+            )}
+          </Card>
+
+          {selectedToko && stokDiToko.length > 0 && (
+            <>
+              <Card className="space-y-4">
+                <h2 className="text-base font-bold text-gray-900">Barang yang ditarik</h2>
+                <div>
+                  <Select
+                    id="tg-lama"
+                    label="Batch di toko"
+                    value={batchLamaId}
+                    onChange={(e) => pilihBatchLama(allSaldoStok, e.target.value, tokoId)}
+                    error={err('lama')}
+                    describedBy={itemLama ? 'tg-lama-info' : undefined}
+                  >
+                    {stokDiToko.length > 1 && <option value="">Pilih batch… ({stokDiToko.length} batch)</option>}
+                    {stokDiToko.map((s) => (
+                      <option key={s.batchId} value={s.batchId}>
+                        {s.namaItemSnapshot} · {keteranganKadaluarsa(s.tglKadaluarsa).pendek} · {s.jumlah} bks
+                      </option>
+                    ))}
+                  </Select>
+                  {itemLama && kadLama && (
+                    <p id="tg-lama-info" className="mt-2 text-sm text-gray-700">
+                      Di toko: <span className="font-bold tabular-nums">{itemLama.jumlah} bks</span>
+                      <span className="text-gray-500" aria-hidden="true">
+                        {' '}
+                        ·{' '}
+                      </span>
+                      <span className={kadLama.kelas}>{kadLama.teks}</span>
+                    </p>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between text-xs pt-1 border-t border-gray-100">
-                  <span className="text-gray-500">Stok Tersedia di Toko:</span>
-                  <span className="font-bold text-gray-900">{selectedItemLama.jumlah} bungkus</span>
-                </div>
-              </div>
-            )}
+                {itemLama && (
+                  <>
+                    <JumlahInput
+                      id="tg-tarik"
+                      label="Jumlah ditarik"
+                      value={qtyTarik}
+                      onChange={handleQtyTarik}
+                      error={err('tarik')}
+                      pilihan={[{ nilai: itemLama.jumlah, label: `Tarik semua (${itemLama.jumlah} bks)` }]}
+                    />
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <Input
-                label="Jumlah Ditarik (Bks)"
-                type="number"
-                required
-                min={1}
-                max={selectedItemLama ? selectedItemLama.jumlah : 1}
-                value={qtyTarik}
-                onChange={(e) => handleQtyTarikChange(e.target.value)}
-                helper="Otomatis menyinkronkan jumlah pengganti 1:1"
-                className="text-base font-bold text-rose-700"
-              />
+                    <PilihanKartu
+                      name="tg-tujuan"
+                      legend="Barang yang ditarik dibawa ke"
+                      opsi={OPSI_TUJUAN_TARIKAN}
+                      value={statusSisa}
+                      onChange={setStatusSisa}
+                      error={err('tujuan')}
+                    >
+                      {!statusSisa && kadLama?.lewat && (
+                        <p className="mt-2 text-xs text-gray-700">Batch ini sudah kadaluarsa, biasanya dibuang.</p>
+                      )}
+                      {statusSisa === 'kembali_ke_gudang' && kadLama?.lewat && (
+                        <p className="mt-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                          Batch ini sudah kadaluarsa. Yakin masih layak masuk gudang?
+                        </p>
+                      )}
+                      {statusSisa === 'dibuang' && tarik > 0 && (
+                        <p className="mt-2 text-xs text-rose-800">
+                          {harga.sumber === 'tidak_ada'
+                            ? 'Harga batch ini tidak ditemukan, jadi nilai barang dibuang tercatat Rp 0.'
+                            : `Nilai barang dibuang ${formatRupiah(nilaiDibuang)} (${tarik} × ${formatRupiah(harga.nilai)}, ${
+                                harga.sumber === 'titip' ? 'harga saat titip' : 'harga katalog'
+                              }) masuk laporan barang buang.`}
+                        </p>
+                      )}
+                    </PilihanKartu>
+                  </>
+                )}
+              </Card>
 
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
-                  Kondisi Barang Lama
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setStatusSisa('dibuang')}
-                    className={`p-2.5 rounded-xl border text-xs font-bold text-center flex flex-col items-center justify-center gap-1 transition-all ${
-                      statusSisa === 'dibuang'
-                        ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
-                        : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
-                    }`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>Dibuang / Rusak</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStatusSisa('kembali_ke_gudang')}
-                    className={`p-2.5 rounded-xl border text-xs font-bold text-center flex flex-col items-center justify-center gap-1 transition-all ${
-                      statusSisa === 'kembali_ke_gudang'
-                        ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
-                        : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
-                    }`}
-                  >
-                    <RotateCcw className="w-4 h-4" />
-                    <span>Ke Gudang</span>
-                  </button>
-                </div>
-              </div>
-            </div>
+              {itemLama && (
+                <Card className="space-y-4">
+                  <h2 className="text-base font-bold text-gray-900">Pengganti dari gudang</h2>
+                  {stokGudang.length === 0 ? (
+                    <p className="text-sm text-gray-700 bg-gray-50 rounded-xl p-3">
+                      Gudang tidak punya batch layak kirim, jadi ini dicatat sebagai tarik saja.{' '}
+                      <Link href={FITUR.batch.href} className="font-semibold text-emerald-700 underline underline-offset-2">
+                        Catat produksi baru
+                      </Link>
+                    </p>
+                  ) : (
+                    <>
+                      <PilihanKartu<Pengganti>
+                        name="tg-pengganti"
+                        legend="Kirim barang pengganti?"
+                        legendTersembunyi
+                        opsi={OPSI_PENGGANTI}
+                        value={kirimGanti ? 'kirim' : 'tarik_saja'}
+                        onChange={(v) => setKirimGanti(v === 'kirim')}
+                      />
 
-            {/* Simulasi Kerugian Waste (Jika dibuang) */}
-            {statusSisa === 'dibuang' && numTarik > 0 && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-rose-900 font-bold">
-                  <div className="flex items-center gap-1.5">
-                    <Trash2 className="w-4 h-4 text-rose-600" />
-                    <span>Estimasi Kerugian Waste (Barang Terbuang):</span>
+                      {adaGanti && (
+                        <>
+                          <div>
+                            <Select
+                              id="tg-baru"
+                              label="Batch pengganti"
+                              value={batchBaruId}
+                              onChange={(e) => setBatchBaruId(e.target.value)}
+                              error={err('baru')}
+                              describedBy={
+                                itemBaru && itemLama.varianId && itemBaru.varianId !== itemLama.varianId
+                                  ? 'tg-baru-beda'
+                                  : undefined
+                              }
+                            >
+                              <option value="">Pilih batch…</option>
+                              {stokGudang.map((s) => (
+                                <option key={s.batchId} value={s.batchId}>
+                                  {s.namaItemSnapshot} · {keteranganKadaluarsa(s.tglKadaluarsa).pendek} · {s.jumlah} bks
+                                  {itemLama.varianId && s.varianId === itemLama.varianId ? ' · sama' : ''}
+                                </option>
+                              ))}
+                            </Select>
+                            {itemBaru && itemLama.varianId && itemBaru.varianId !== itemLama.varianId && (
+                              <p id="tg-baru-beda" className="mt-2 text-xs text-amber-900">
+                                Pengganti ini beda jenis dengan barang yang ditarik.
+                              </p>
+                            )}
+                          </div>
+                          <JumlahInput
+                            id="tg-ganti"
+                            label="Jumlah pengganti"
+                            value={qtyGanti}
+                            onChange={(v) => {
+                              setQtyGanti(v);
+                              setGantiDiubah(true);
+                            }}
+                            error={err('ganti')}
+                            hint={gantiDiubah ? undefined : 'Mengikuti jumlah ditarik. Ubah bila berbeda.'}
+                          />
+                        </>
+                      )}
+                    </>
+                  )}
+
+                  <div aria-live="polite">
+                    <Rincian kotak>
+                      <BarisRincian
+                        label="Batch lama di toko"
+                        nilaiClassName={sisaLamaDiToko < 0 ? 'font-bold text-red-700' : 'font-semibold text-gray-900'}
+                      >
+                        {itemLama.jumlah} → {sisaLamaDiToko} bks
+                      </BarisRincian>
+                      {adaGanti && itemBaru && (
+                        <BarisRincian
+                          label="Pengganti di gudang"
+                          nilaiClassName={
+                            sisaBaruDiGudang < 0 ? 'font-bold text-red-700' : 'font-semibold text-gray-900'
+                          }
+                        >
+                          {itemBaru.jumlah} → {sisaBaruDiGudang} bks
+                        </BarisRincian>
+                      )}
+                      <BarisRincian label="Tagihan toko" nilaiClassName="font-semibold text-emerald-800">
+                        tidak berubah
+                      </BarisRincian>
+                    </Rincian>
                   </div>
-                  <span className="text-sm font-black text-rose-700">
-                    {formatRupiah(estimasiWaste)}
-                  </span>
-                </div>
-                <p className="text-[11px] text-rose-700 leading-relaxed">
-                  {numTarik} bks × {formatRupiah(hppPerUnit)} (estimasi HPP/modal). Transaksi ini akan dicatat sebagai beban barang rusak tanpa mengubah tagihan toko.
-                </p>
-              </div>
-            )}
-          </Card>
-
-          {/* 2. BARANG BARU PENGGANTI DARI GUDANG */}
-          <Card className="space-y-4 border-emerald-200 bg-gradient-to-b from-emerald-50/40 to-white shadow-xs">
-            <div className="flex items-center justify-between border-b border-emerald-100 pb-2.5">
-              <div className="flex items-center gap-2">
-                <span className="w-5 h-5 rounded-full bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center">
-                  2
-                </span>
-                <h3 className="text-xs font-bold text-emerald-950 uppercase tracking-wider">
-                  Barang Baru Pengganti dari Gudang
-                </h3>
-              </div>
-              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100/70 px-2.5 py-0.5 rounded-full">
-                Gratis / Cuma-cuma
-              </span>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                Pilih Batch Baru di Gudang
-              </label>
-              <select
-                value={batchBaruId}
-                onChange={(e) => setBatchBaruId(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-white border border-gray-300 rounded-xl text-sm font-semibold text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-400"
-              >
-                {stokDiGudang.map((s) => (
-                  <option key={s.batchId} value={s.batchId}>
-                    {s.namaItemSnapshot} ({s.batchId}) - Exp: {formatDateIndo(s.tglKadaluarsa)} - Ada: {s.jumlah} bks
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-2">
-              <Input
-                label="Jumlah Pengganti Dikirim (Bks)"
-                type="number"
-                required
-                min={1}
-                max={stokGudangTersedia}
-                value={qtyGanti}
-                onChange={(e) => setQtyGanti(e.target.value)}
-                className="text-base font-bold text-emerald-700"
-              />
-
-              {/* Status Sisa Stok Gudang */}
-              <div className="flex items-center justify-between text-xs px-1">
-                <span className="text-gray-500">Tersedia di Gudang:</span>
-                <span className="font-bold text-gray-900">{stokGudangTersedia} bks</span>
-              </div>
-
-              {isStokGudangKurang ? (
-                <div className="p-2.5 bg-red-100 text-red-800 rounded-xl text-xs font-semibold flex items-center gap-2 border border-red-200">
-                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-                  <span>
-                    Stok gudang kurang {numGanti - stokGudangTersedia} bks! Maksimal pengganti: {stokGudangTersedia} bks.
-                  </span>
-                </div>
-              ) : (
-                <div className="p-2 bg-emerald-50 text-emerald-800 rounded-xl text-xs flex items-center justify-between border border-emerald-200">
-                  <span className="text-emerald-700">Sisa stok di gudang setelah penukaran:</span>
-                  <span className="font-bold text-emerald-900">{sisaGudangSetelahnya} bks</span>
-                </div>
+                </Card>
               )}
-            </div>
-          </Card>
 
-          {/* TANGGAL & CATATAN */}
-          <Card className="space-y-3.5 border-gray-200 shadow-xs">
-            <Input
-              label="Tanggal Penukaran"
-              type="date"
-              required
-              value={tanggalWib}
-              onChange={(e) => setTanggalWib(e.target.value)}
-            />
+              {itemLama && (
+                <Card className="space-y-4">
+                  <Input
+                    id="tg-tanggal"
+                    label="Tanggal"
+                    type="date"
+                    max={todayWib}
+                    value={tanggalWib}
+                    onChange={(e) => setTanggalWib(e.target.value)}
+                    error={err('tanggal')}
+                  />
+                  <Input
+                    id="tg-catatan"
+                    label="Catatan (opsional)"
+                    placeholder="Contoh: 3 bungkus kemasan sobek"
+                    value={catatan}
+                    onChange={(e) => setCatatan(e.target.value)}
+                    maxLength={200}
+                  />
+                </Card>
+              )}
 
-            <Input
-              label="Catatan (Opsional)"
-              placeholder="Contoh: Penggantian 5 bks Keripik Balado kadaluarsa"
-              value={catatan}
-              onChange={(e) => setCatatan(e.target.value)}
-            />
-          </Card>
+              {showErrors && !formValid && (
+                <p className="text-sm text-red-700 font-medium" role="alert">
+                  Masih ada yang perlu diperbaiki di atas.
+                </p>
+              )}
 
-          {/* ATURAN FINANSIAL PRD 5.2 */}
-          <div className="p-3.5 bg-gray-50 border border-gray-200 rounded-2xl space-y-1.5 text-xs text-gray-600">
-            <div className="flex items-center gap-1.5 font-bold text-gray-800">
-              <PackageCheck className="w-4 h-4 text-emerald-600" />
-              <span>Transparansi Finansial Penukaran:</span>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-center pt-1 font-semibold">
-              <div className="bg-white p-2 rounded-lg border border-gray-100">
-                <span className="block text-[10px] text-gray-400">Tagihan Baru</span>
-                <span className="text-gray-900">Rp 0</span>
-              </div>
-              <div className="bg-white p-2 rounded-lg border border-gray-100">
-                <span className="block text-[10px] text-gray-400">Kas Diterima</span>
-                <span className="text-gray-900">Rp 0</span>
-              </div>
-              <div className="bg-white p-2 rounded-lg border border-gray-100">
-                <span className="block text-[10px] text-gray-400">Piutang Toko</span>
-                <span className="text-emerald-700">Tetap</span>
-              </div>
-            </div>
-          </div>
-
-          <Button
-            type="submit"
-            size="lg"
-            loading={submitting}
-            disabled={submitting || isStokGudangKurang || isStokTokoKurang || numTarik <= 0 || numGanti <= 0}
-            className="w-full text-base font-bold py-4 shadow-md flex items-center justify-center gap-2"
-          >
-            <span>Simpan Penukaran Barang</span>
-            <ArrowRight className="w-5 h-5" />
-          </Button>
+              {itemLama && (
+                <Button type="submit" size="lg" className="w-full gap-2">
+                  Periksa sebelum simpan
+                  <ArrowRight aria-hidden="true" className="w-5 h-5" />
+                </Button>
+              )}
+            </>
+          )}
         </form>
       )}
     </div>
@@ -665,9 +690,9 @@ export default function TarikGantiPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex flex-col items-center justify-center py-16 space-y-3">
-          <RefreshCw className="w-8 h-8 text-emerald-600 animate-spin" />
-          <p className="text-sm text-gray-500 font-medium">Memuat formulir tarik ganti...</p>
+        <div className="max-w-xl mx-auto space-y-6">
+          <Kepala />
+          <Memuat teks={PESAN_MEMUAT} />
         </div>
       }
     >
