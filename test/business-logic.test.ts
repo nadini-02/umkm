@@ -1472,3 +1472,155 @@ test('Rekap titipan: daftar titip per periode & toko, titip dibatalkan tidak iku
   const semuaLain = daftarTitipan(semua, { periode: 'semua', tokoId: 'TOKO-L', hariIni: '2026-10-30' });
   assert.deepEqual(semuaLain.total, { kali: 1, bks: 4, nilai: 60000, uangDiterima: 0 });
 });
+
+// ---------------- EXPORT LAPORAN (PDF & EXCEL) ----------------
+
+import { crc32 as crc32Zlib } from 'node:zlib';
+import { buatXlsx, hurufKolom, namaSheetAman } from '../src/lib/utils/xlsx';
+import { rincianTransaksi, susunSheetLaporan, namaFileLaporan } from '../src/lib/services/laporanExport';
+import { buatPdfLaporan, bagianTabel } from '../src/lib/services/laporanPdf';
+
+/** Membaca arsip ZIP "stored" dan memeriksa CRC setiap berkas dengan zlib (pemeriksa independen). */
+function bacaZip(zip: Uint8Array): Map<string, string> {
+  const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  const eocd = zip.length - 22;
+  assert.equal(dv.getUint32(eocd, true), 0x06054b50, 'tanda akhir ZIP');
+  const jumlah = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const dec = new TextDecoder();
+  const hasil = new Map<string, string>();
+  for (let i = 0; i < jumlah; i++) {
+    assert.equal(dv.getUint32(p, true), 0x02014b50, 'tanda central directory');
+    const crc = dv.getUint32(p + 16, true);
+    const ukuran = dv.getUint32(p + 24, true);
+    const panjangNama = dv.getUint16(p + 28, true);
+    const offset = dv.getUint32(p + 42, true);
+    const nama = dec.decode(zip.subarray(p + 46, p + 46 + panjangNama));
+    assert.equal(dv.getUint32(offset, true), 0x04034b50, `header lokal ${nama}`);
+    const mulai = offset + 30 + dv.getUint16(offset + 26, true) + dv.getUint16(offset + 28, true);
+    const data = zip.subarray(mulai, mulai + ukuran);
+    assert.equal(crc32Zlib(data), crc, `CRC ${nama}`);
+    hasil.set(nama, dec.decode(data));
+    p += 46 + panjangNama + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+  }
+  return hasil;
+}
+
+test('Excel: berkas .xlsx berupa ZIP sah berisi sheet, angka, teks ter-escape, dan baris tebal', () => {
+  assert.deepEqual([0, 25, 26, 27, 701, 702].map(hurufKolom), ['A', 'Z', 'AA', 'AB', 'ZZ', 'AAA']);
+  const dipakai = new Set<string>();
+  assert.equal(namaSheetAman('Data/Toko: [Utama]', dipakai), 'Data Toko   Utama');
+  assert.equal(namaSheetAman('data toko   utama', dipakai), 'data toko   utama (2)');
+
+  const xlsx = buatXlsx([
+    { nama: 'Ringkasan', baris: [['Judul & <Catatan>'], ['Pemasukan', 450000], [], ['Kosong', null]], barisTebal: [0] },
+    { nama: 'Kedua', baris: [['a', 1.5]], lebarKolom: [20, 10] },
+  ]);
+  const isi = bacaZip(xlsx);
+  assert.deepEqual([...isi.keys()].sort(), [
+    '[Content_Types].xml',
+    '_rels/.rels',
+    'xl/_rels/workbook.xml.rels',
+    'xl/styles.xml',
+    'xl/workbook.xml',
+    'xl/worksheets/sheet1.xml',
+    'xl/worksheets/sheet2.xml',
+  ]);
+  const s1 = isi.get('xl/worksheets/sheet1.xml')!;
+  assert.match(s1, /<c r="A1" s="1" t="inlineStr"><is><t xml:space="preserve">Judul &amp; &lt;Catatan&gt;<\/t><\/is><\/c>/);
+  assert.match(s1, /<c r="B2" s="2"><v>450000<\/v><\/c>/);
+  assert.doesNotMatch(s1, /r="B4"/); // sel null tidak ditulis
+  assert.match(isi.get('xl/worksheets/sheet2.xml')!, /<col min="1" max="1" width="20" customWidth="1"\/>/);
+  assert.match(isi.get('xl/workbook.xml')!, /<sheet name="Kedua" sheetId="2" r:id="rId2"\/>/);
+});
+
+test('Export laporan: rincian transaksi & sheet Excel sama dengan angka laporan di layar', async () => {
+  const store = setupMockLocalStorage();
+  await executeProduksi({
+    batch: {
+      id: 'BATCH-EXP', produkId: 'P-E', varianId: 'V-E', namaProdukSnapshot: 'Kue Bawang', varianSnapshot: 'Plastik',
+      tglProduksi: '2026-09-01', tglKadaluarsa: '2027-03-01', jumlahAwal: 100, createdAt: Date.now(),
+    },
+  });
+  const item = { batchId: 'BATCH-EXP', varianId: 'V-E', namaItem: 'Kue Bawang (Plastik)', tglKadaluarsa: '2027-03-01' };
+  await executeTitip({ tokoId: 'T1', namaToko: 'Warung A', items: [{ ...item, qty: 20, hargaSnapshot: 15000 }], modelBayar: 'sesuai_laku', tanggalWib: '2026-09-02' });
+  await executeTitip({ tokoId: 'T2', namaToko: 'Toko B', items: [{ ...item, qty: 10, hargaSnapshot: 14000 }], modelBayar: 'bayar_di_awal', bayarLangsung: 100000, tanggalWib: '2026-09-03' });
+  await executeHitungUlang({ tokoId: 'T1', namaToko: 'Warung A', batchId: 'BATCH-EXP', varianId: 'V-E', namaItem: 'Kue Bawang (Plastik)', qtyLaku: 14, qtySisa: 6, statusSisa: 'dibuang', hargaSnapshot: 15000, tanggalWib: '2026-09-10' });
+  await executePembayaran({ tokoId: 'T1', namaToko: 'Warung A', nominalBayar: 150000, tanggalWib: '2026-09-11' });
+  await executePengeluaran({ nominal: 50000, kategori: 'Bahan Baku', tanggalWib: '2026-09-05' });
+
+  const semua = bacaLS<Kejadian>(store, 'wm_kejadian');
+  const filter = { periodType: 'monthly' as const, dateValue: '2026-09' };
+  const dalamPeriode = filterKejadianByPeriod(semua, filter);
+  const summary = calculateReportSummary(dalamPeriode, filter);
+  const transaksi = rincianTransaksi(dalamPeriode);
+
+  // Urut tanggal, satu baris per barang
+  assert.deepEqual(transaksi.map((t) => t.tanggalWib), ['2026-09-01', '2026-09-02', '2026-09-03', '2026-09-05', '2026-09-10', '2026-09-11']);
+  const pengeluaran = transaksi.find((t) => t.uangKeluar)!;
+  assert.equal(pengeluaran.barang, 'Bahan Baku');
+  assert.equal(pengeluaran.uangKeluar, 50000);
+  const hitung = transaksi.find((t) => t.qtyLaku !== null)!;
+  assert.deepEqual([hitung.qtyLaku, hitung.qtySisa, hitung.tujuanSisa], [14, 6, 'dibuang']);
+
+  // Total rincian = angka ringkasan laporan
+  const total = (f: (t: (typeof transaksi)[number]) => number | null) => transaksi.reduce((a, t) => a + (f(t) || 0), 0);
+  assert.equal(total((t) => t.uangMasuk), summary.totalPemasukanKas);
+  assert.equal(total((t) => t.uangKeluar), summary.totalPengeluaran);
+  assert.equal(total((t) => t.nilaiTagih), summary.totalNilaiSeharusnya);
+
+  const sheets = susunSheetLaporan({
+    judulPeriode: 'September 2026', cakupan: 'Seluruh Bisnis (Agregat)', isStoreFilterActive: false,
+    dicetakPada: '30 Sep 2026 10:00 WIB', summary, totalPiutangAktif: 0, rekonToko: [], peringatanKadaluarsa: [], transaksi,
+  });
+  assert.deepEqual(sheets.map((s) => s.nama), ['Ringkasan', 'Rincian Transaksi', 'Produk Terjual', 'Rekonsiliasi Toko', 'Pengeluaran', 'Barang Terbuang', 'Kadaluarsa']);
+  const sheetTransaksi = sheets[1].baris;
+  assert.equal(sheetTransaksi.length, transaksi.length + 3); // kepala + baris + jeda kosong + total
+  assert.deepEqual(sheetTransaksi.at(-2), []); // total dipisah dari data agar tidak masuk area filter Excel
+  assert.deepEqual(sheetTransaksi.at(-1)!.slice(10, 13), [summary.totalNilaiSeharusnya, summary.totalPemasukanKas, summary.totalPengeluaran]);
+  assert.deepEqual(sheets[0].baris.find((b) => b[0] === 'Arus Kas Bersih'), ['Arus Kas Bersih', summary.arusKasBersih]);
+
+  // Workbook utuh bisa disusun
+  assert.equal(bacaZip(buatXlsx(sheets)).size, 5 + sheets.length);
+
+  // Excel: tabel bergaris, kepala berwarna, filter di atas data (baris total di luar filter), kepala dibekukan
+  const isiXlsx = bacaZip(buatXlsx(sheets));
+  const xmlTransaksi = isiXlsx.get('xl/worksheets/sheet2.xml')!;
+  const barisAkhirData = transaksi.length + 1; // nomor baris Excel (mulai 1) untuk data terakhir
+  assert.ok(xmlTransaksi.includes(`<autoFilter ref="A1:N${barisAkhirData}"/>`));
+  assert.ok(xmlTransaksi.includes('<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'));
+  assert.ok(xmlTransaksi.includes('<c r="A1" s="8" t="inlineStr">')); // kepala: tebal + latar + border
+  assert.ok(xmlTransaksi.includes('<c r="F2" s="4"/>')); // sel kosong di dalam tabel tetap ber-border
+  assert.ok(xmlTransaksi.includes(`<c r="K${barisAkhirData + 2}" s="7"><v>${summary.totalNilaiSeharusnya}</v>`)); // total
+  assert.ok(xmlTransaksi.includes(`<row r="${barisAkhirData + 1}"></row>`)); // baris jeda tanpa border
+  const d$ = '$';
+  const namaFilter = `'Rincian Transaksi'!${d$}A${d$}1:${d$}N${d$}${barisAkhirData}`;
+  assert.ok(
+    isiXlsx.get('xl/workbook.xml')!.includes(
+      `<definedName name="_xlnm._FilterDatabase" localSheetId="1" hidden="1">${namaFilter}</definedName>`
+    )
+  );
+  assert.ok(isiXlsx.get('xl/styles.xml')!.includes('<borders count="2">'));
+  // Ringkasan: tiga tabel kecil ber-border tanpa filter
+  const xmlRingkasan = isiXlsx.get('xl/worksheets/sheet1.xml')!;
+  assert.ok(xmlRingkasan.includes('<c r="A6" s="8" t="inlineStr"><is><t xml:space="preserve">Arus Kas</t>'));
+  assert.ok(xmlRingkasan.includes('<c r="B7" s="6"><v>'));
+  assert.ok(!xmlRingkasan.includes('autoFilter'));
+
+  // PDF: tabel dipecah jadi kepala/isi/total sama seperti Excel, dan berkasnya PDF sah
+  const potong = bagianTabel(sheets[1], sheets[1].tabel![0]);
+  assert.equal(potong.kepala[0], 'Tanggal');
+  assert.equal(potong.isi.length, transaksi.length);
+  assert.deepEqual(potong.kaki.map((b) => b[0]), ['Total']);
+  const pdf = new Uint8Array(
+    await buatPdfLaporan(sheets, { judul: 'Laporan Uji', periode: 'September 2026', cakupan: 'Seluruh Bisnis', dicetakPada: '30 Sep 2026' })
+  );
+  const teksPdf = new TextDecoder('latin1').decode(pdf);
+  assert.equal(teksPdf.slice(0, 5), '%PDF-');
+  assert.ok(teksPdf.includes('Rincian Transaksi'));
+  assert.ok(teksPdf.includes('Rekonsiliasi Toko'));
+  assert.ok(/Halaman 1 dari \d+/.test(teksPdf));
+
+  assert.equal(namaFileLaporan('2026-09', undefined, 'xlsx'), 'Laporan-Warisan-Mandeh-2026-09.xlsx');
+  assert.equal(namaFileLaporan('2026-09', 'Warung Bu Ida & Co.', 'xlsx'), 'Laporan-Warisan-Mandeh-2026-09-Warung-Bu-Ida-Co.xlsx');
+});

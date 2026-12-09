@@ -18,6 +18,9 @@ import {
   ExpiryAlertItem,
 } from '@/lib/services/reportService';
 import { verifyDataIntegrity, IntegrityReport } from '@/lib/services/reconciliationService';
+import { rincianTransaksi, susunSheetLaporan, namaFileLaporan } from '@/lib/services/laporanExport';
+import { buatXlsx } from '@/lib/utils/xlsx';
+import { buatPdfLaporan } from '@/lib/services/laporanPdf';
 import { Kejadian, SaldoStok, SaldoTagihan, Mitra } from '@/types';
 import { formatRupiah } from '@/lib/utils/currency';
 import { getWibDate, formatDateIndo } from '@/lib/utils/date';
@@ -38,6 +41,8 @@ import {
   ChevronRight,
   RefreshCw,
   Printer,
+  FileSpreadsheet,
+  FileText,
   Store,
   ShoppingBag,
   Award,
@@ -60,6 +65,8 @@ export default function LaporanPage() {
   const [auditing, setAuditing] = useState(false);
   const [lastAuditedTime, setLastAuditedTime] = useState<string>('');
   const [justAudited, setJustAudited] = useState(false);
+  const [membuatPdf, setMembuatPdf] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   // Filter State (WIB Asia/Jakarta)
   const now = getWibDate();
@@ -158,6 +165,59 @@ export default function LaporanPage() {
     window.print();
   };
 
+  /** Sheet laporan sesuai filter yang sedang tampil; sumber yang sama untuk Excel dan PDF. */
+  const susunSheetAktif = () =>
+    susunSheetLaporan({
+      judulPeriode: formatPeriodTitle(),
+      cakupan: cakupanLabel,
+      isStoreFilterActive,
+      dicetakPada: getWibDate().format('DD MMM YYYY HH:mm [WIB]'),
+      summary,
+      totalPiutangAktif,
+      rekonToko: displayedMitraRekon,
+      peringatanKadaluarsa: displayedExpiryAlerts,
+      transaksi,
+    });
+
+  const unduhBerkas = (data: BlobPart, type: string, ext: string) => {
+    const url = URL.createObjectURL(new Blob([data], { type }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = namaFileLaporan(dateValue, isStoreFilterActive ? selectedTokoObj?.namaToko : undefined, ext);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleExportExcel = () => {
+    setExportError(null);
+    unduhBerkas(
+      buatXlsx(susunSheetAktif()) as BlobPart,
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'xlsx'
+    );
+  };
+
+  const handleExportPdf = async () => {
+    setMembuatPdf(true);
+    setExportError(null);
+    try {
+      const pdf = await buatPdfLaporan(susunSheetAktif(), {
+        judul: 'Laporan Keuangan & Rekonsiliasi Penjualan',
+        periode: formatPeriodTitle(),
+        cakupan: cakupanLabel,
+        dicetakPada: getWibDate().format('DD MMM YYYY HH:mm [WIB]'),
+      });
+      unduhBerkas(pdf, 'application/pdf', 'pdf');
+    } catch (e) {
+      console.error(e);
+      setExportError('PDF gagal dibuat. Coba lagi, atau gunakan tombol Cetak.');
+    } finally {
+      setMembuatPdf(false);
+    }
+  };
+
   // Memicu verifikasi audit trail secara manual dengan feedback visual
   const handleRunAudit = async () => {
     setAuditing(true);
@@ -223,6 +283,10 @@ export default function LaporanPage() {
 
   const isStoreFilterActive = selectedTokoId !== 'all';
   const selectedTokoObj = mitraList.find((m) => m.id === selectedTokoId);
+  const cakupanLabel = isStoreFilterActive ? selectedTokoObj?.namaToko || '-' : 'Seluruh Bisnis (Agregat)';
+
+  // Rincian transaksi periode (dipakai hasil cetak/PDF dan file Excel)
+  const transaksi = rincianTransaksi(kejadianInPeriod);
 
   // ---------------- REKONSILIASI TAGIHAN TOKO MITRA (FR-62) ----------------
   const mitraRekonList = mitraList.map((m) => {
@@ -304,9 +368,8 @@ export default function LaporanPage() {
         <p className="text-sm font-bold text-gray-700">Laporan Keuangan & Rekonsiliasi Penjualan</p>
         <p className="text-xs text-gray-500 mt-1">
           Periode: <span className="font-semibold">{formatPeriodTitle()}</span> | Cakupan:{' '}
-          <span className="font-semibold">
-            {isStoreFilterActive ? selectedTokoObj?.namaToko : 'Seluruh Bisnis (Agregat)'}
-          </span>
+          <span className="font-semibold">{cakupanLabel}</span> | Dicetak:{' '}
+          <span className="font-semibold">{getWibDate().format('DD MMM YYYY HH:mm [WIB]')}</span>
         </p>
       </div>
 
@@ -324,8 +387,8 @@ export default function LaporanPage() {
           </p>
         </div>
 
-        {/* Tombol Aksi Kanan: Refresh & Cetak */}
-        <div className="flex items-center gap-2 self-start lg:self-auto">
+        {/* Tombol Aksi Kanan: Refresh, Cetak, Export PDF & Excel */}
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
           <Button
             variant="outline"
             size="sm"
@@ -344,10 +407,38 @@ export default function LaporanPage() {
             className="flex items-center gap-1.5 shadow-sm cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Cetak / Simpan PDF</span>
+            <span>Cetak</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleExportPdf}
+            disabled={!dimuat || membuatPdf}
+            className="flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileText className={`w-3.5 h-3.5 text-rose-700 ${membuatPdf ? 'animate-pulse' : ''}`} />
+            <span>{membuatPdf ? 'Membuat PDF...' : 'Export PDF'}</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleExportExcel}
+            disabled={!dimuat}
+            className="flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+            <span>Export Excel</span>
           </Button>
         </div>
       </div>
+
+      {exportError && (
+        <div className="print:hidden p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-medium">
+          {exportError}
+        </div>
+      )}
 
       {/* FILTER BAR GANDA: WAKTU & TOKO (Disembunyikan Saat Print) */}
       <Card className="print:hidden p-3.5 space-y-3 bg-white border-gray-200 shadow-xs">
@@ -513,7 +604,7 @@ export default function LaporanPage() {
             <span className="text-xs font-bold text-rose-800 uppercase tracking-wider">
               Daftar Anomali / Inkonsistensi Saldo:
             </span>
-            <div className="divide-y divide-rose-100 max-h-40 overflow-y-auto">
+            <div className="divide-y divide-rose-100 max-h-40 overflow-y-auto print:max-h-none print:overflow-visible">
               {auditReport.discrepancies.map((d, idx) => (
                 <div key={idx} className="py-1.5 text-xs flex items-center justify-between">
                   <span className="text-rose-900 font-medium">{d.description}</span>
@@ -868,7 +959,7 @@ export default function LaporanPage() {
                       {formatRupiah(summary.totalBarangTerbuangNilai)}
                     </span>
                   </div>
-                  <div className="divide-y divide-gray-100 max-h-48 overflow-y-auto">
+                  <div className="divide-y divide-gray-100 max-h-48 overflow-y-auto print:max-h-none print:overflow-visible">
                     {summary.daftarBarangTerbuang.map((w, idx) => (
                       <div key={idx} className="py-2 flex items-center justify-between text-xs">
                         <div>
@@ -944,6 +1035,68 @@ export default function LaporanPage() {
               </div>
             )}
           </Card>
+
+          {/* 6. RINCIAN TRANSAKSI (Hanya Tampil Saat Dicetak / Disimpan PDF) */}
+          <div className="hidden print:block break-before-page">
+            <h2 className="text-base font-bold text-gray-900 border-b border-gray-300 pb-1.5 mb-2">
+              Rincian Transaksi ({transaksi.length} baris)
+            </h2>
+            {transaksi.length === 0 ? (
+              <p className="text-xs text-gray-500">Tidak ada transaksi pada periode ini.</p>
+            ) : (
+              <table className="w-full text-[10px] text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-gray-400 font-bold text-gray-700">
+                    <th className="py-1 pr-1">Tanggal</th>
+                    <th className="py-1 pr-1">Jenis</th>
+                    <th className="py-1 pr-1">Toko</th>
+                    <th className="py-1 pr-1">Barang / Kategori</th>
+                    <th className="py-1 pr-1 text-right">Jml</th>
+                    <th className="py-1 pr-1 text-right">Laku / Sisa</th>
+                    <th className="py-1 pr-1 text-right">Harga</th>
+                    <th className="py-1 pr-1 text-right">Nilai Tagih</th>
+                    <th className="py-1 pr-1 text-right">Uang Masuk</th>
+                    <th className="py-1 text-right">Uang Keluar</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {transaksi.map((t, idx) => (
+                    <tr key={idx} className="border-b border-gray-200 break-inside-avoid align-top">
+                      <td className="py-1 pr-1 whitespace-nowrap">{formatDateIndo(t.tanggalWib)}</td>
+                      <td className="py-1 pr-1">{t.jenis}</td>
+                      <td className="py-1 pr-1">{t.toko}</td>
+                      <td className="py-1 pr-1">
+                        {t.barang}
+                        {t.tujuanSisa && <span className="text-gray-500"> (sisa {t.tujuanSisa})</span>}
+                      </td>
+                      <td className="py-1 pr-1 text-right">{t.qty ?? ''}</td>
+                      <td className="py-1 pr-1 text-right">
+                        {t.qtyLaku !== null || t.qtySisa !== null ? `${t.qtyLaku ?? 0} / ${t.qtySisa ?? 0}` : ''}
+                      </td>
+                      <td className="py-1 pr-1 text-right whitespace-nowrap">{t.harga ? formatRupiah(t.harga) : ''}</td>
+                      <td className="py-1 pr-1 text-right whitespace-nowrap">{t.nilaiTagih ? formatRupiah(t.nilaiTagih) : ''}</td>
+                      <td className="py-1 pr-1 text-right whitespace-nowrap">{t.uangMasuk ? formatRupiah(t.uangMasuk) : ''}</td>
+                      <td className="py-1 text-right whitespace-nowrap">{t.uangKeluar ? formatRupiah(t.uangKeluar) : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t-2 border-gray-400 font-bold">
+                    <td className="py-1" colSpan={7}>Total</td>
+                    <td className="py-1 pr-1 text-right whitespace-nowrap">
+                      {formatRupiah(transaksi.reduce((a, t) => a + (t.nilaiTagih || 0), 0))}
+                    </td>
+                    <td className="py-1 pr-1 text-right whitespace-nowrap">
+                      {formatRupiah(transaksi.reduce((a, t) => a + (t.uangMasuk || 0), 0))}
+                    </td>
+                    <td className="py-1 text-right whitespace-nowrap">
+                      {formatRupiah(transaksi.reduce((a, t) => a + (t.uangKeluar || 0), 0))}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            )}
+          </div>
         </div>
       )}
     </div>
